@@ -136,6 +136,9 @@ test('two alerts that a sender gave no identity are both kept, with their messag
     indexRegistry([row('good')]),
     rules,
   );
+  const workers = ['worker@one', 'worker@two'].map((name) => fired(1, name, { ...anonymous, body: 'worker failed' }));
+  const template = indexRegistry([row('worker', { origin: 'systemd:worker@.service' })]);
+  assert.equal(sortAlerts(workers, template, rules).firings.length, 2);
   const alerts = summarize(firings).flatMap((group) => group.alerts.map((a) => [group.outcome, a.message, a.records]));
   assert.deepEqual(alerts, [
     ['fix', 'morning job failed', 1],
