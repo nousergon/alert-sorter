@@ -1,0 +1,13 @@
+# Secrets, plus the deployment facts that a public repository must not hold.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "aws-arn-with-account"
+description = "Cloud resource name with an account id"
+regex = '''arn:aws[a-z-]*:[a-z0-9-]*:[a-z0-9-]*:\d{12}:'''
+
+[[rules]]
+id = "ec2-instance-id"
+description = "Server instance id"
+regex = '''\bi-[0-9a-f]{17}\b'''
