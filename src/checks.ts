@@ -49,11 +49,18 @@ export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now
 function judge(result: Json, now: number): [condition: string, severity: string, body: string] | undefined {
   const ranAt = Date.parse(text(result.ran_at));
   const due = typeof result.cadence_minutes === 'number' ? result.cadence_minutes * MISSED * 60_000 : Infinity;
-  if (!(now - ranAt <= due))
-    return ['check_overdue', 'error', `no result since ${text(result.ran_at) || 'an unknown time'}`];
-  if (result.status === 'ok') return undefined;
   const findings = Array.isArray(result.findings) ? result.findings.filter(isObject) : [];
-  const body = [text(result.summary), ...findings.map((f) => `${text(f.key)}: ${text(f.detail)}`)].join('\n');
+  const body = [
+    text(result.summary),
+    ...findings.map((f) => `${text(f.key)}: ${text(f.detail) || text(f.message)}`),
+  ].join('\n');
+  if (!(now - ranAt <= due))
+    return [
+      'check_overdue',
+      'error',
+      `no result since ${text(result.ran_at) || 'an unknown time'}; the last one: ${body}`,
+    ];
+  if (result.status === 'ok') return undefined;
   // A bad result that a person has accepted is no alert.
   const severity = text(result.acknowledged_reason) ? 'info' : (SEVERITY[text(result.status)] ?? 'error');
   return ['check_failed', severity, body];
