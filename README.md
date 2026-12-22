@@ -17,8 +17,10 @@ Needs Node 26.
 
 ```
 npm ci --omit=dev --ignore-scripts
-node src/main.ts config.json
+node src/main.ts config.json 2026-01-02T01:00:00Z
 ```
+
+The second argument is the time just before the log was copied. The window of `quiet_hours` ends there, so choose the days to copy from the same time.
 
 ```json
 {

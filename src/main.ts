@@ -56,7 +56,7 @@ export function parseConfig(source: string): Config {
   return value as unknown as Config;
 }
 
-export async function run(config: Config, now = Date.now()): Promise<Json> {
+export async function run(config: Config, now: number): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
   const { records, unreadable } = readWindow(config.log, now - quiet, now);
@@ -106,9 +106,11 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const [path] = process.argv.slice(2);
-    if (!path) throw new RunError('usage: alert-sorter CONFIG.json');
-    const summary = await run(parseConfig(readFileSync(path, 'utf8')));
+    const [path, end] = process.argv.slice(2);
+    // The window ends when the log was copied: a day that began later has no folder here.
+    const now = Date.parse(end ?? '');
+    if (!path || !(now <= Date.now())) throw new RunError('usage: alert-sorter CONFIG.json TIME_THE_LOG_WAS_COPIED');
+    const summary = await run(parseConfig(readFileSync(path, 'utf8')), now);
     console.log(JSON.stringify(summary));
   } catch (error) {
     // Any other error's text can quote private input, so only its kind is logged.
