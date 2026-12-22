@@ -13,25 +13,36 @@ export const text = (value: unknown): string => (typeof value === 'string' ? val
 export const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** Split JSON objects written one after another, with or without newlines between them. */
+/** A failure this program explains itself, so its text is safe to log. */
+export class RunError extends Error {}
+
+/**
+ * Split JSON objects written one after another, with or without newlines between them.
+ * Text that belongs to no whole object is returned too: it fails to parse, so it is counted.
+ */
 export function splitObjects(source: string): string[] {
   const found: string[] = [];
-  let start = -1;
+  let start = 0;
   let depth = 0;
   let quoted = false;
+  const take = (end: number) => {
+    const piece = source.slice(start, end).trim();
+    if (piece) found.push(piece);
+    start = end;
+  };
   for (let i = 0; i < source.length; i++) {
     const c = source[i];
     if (quoted) {
       if (c === '\\') i++;
       else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === '{' && depth++ === 0) start = i;
-    else if (c === '}' && depth > 0 && --depth === 0) {
-      found.push(source.slice(start, i + 1));
-      start = -1;
+    } else if (c === '{') {
+      if (depth++ === 0) take(i);
+    } else if (depth > 0) {
+      if (c === '"') quoted = true;
+      else if (c === '}' && --depth === 0) take(i + 1);
     }
   }
-  if (start >= 0) found.push(source.slice(start)); // cut short: fails to parse, so it is counted
+  take(source.length);
   return found;
 }
 

@@ -2,12 +2,12 @@
 
 Puts every alert in one of four places by fixed rules, with no model. The first version only reports: it files nothing.
 
-| Outcome     | When                                                                                                 |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| `fix-alert` | The alert itself is wrong: no sender, a sender with no registry row or several, or no known severity |
-| `incident`  | The component is one that must not repair itself, such as the program that drafts fixes              |
-| `fix`       | Its repository takes drafted fixes, and its registry row has `source_paths` and `check`              |
-| `person`    | Everything else, with the reason                                                                     |
+| Outcome     | When                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------ |
+| `fix-alert` | The alert itself is wrong: no sender, a sender with no registry row or several, no condition, or no known severity |
+| `incident`  | The component is one that must not repair itself, such as the program that drafts fixes                            |
+| `fix`       | Its repository takes drafted fixes, and its registry row has `source_paths` and `check`                            |
+| `person`    | Everything else, with the reason                                                                                   |
 
 An alert is open until its sender clears it, or until it has been quiet for `quiet_hours`.
 
@@ -26,19 +26,19 @@ node src/main.ts config.json
   "registry": "/var/lib/alert-sorter/registry",
   "report": "/var/lib/alert-sorter/report.json",
   "quiet_hours": 24,
-  "stale_after_hours": 7,
+  "max_gap_hours": 7,
   "served_repos": ["my-service"],
   "incident_components": ["my-fix-drafter"]
 }
 ```
 
-- `log` holds folders named `dt=YYYY-MM-DD` with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
+- `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
 - `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`.
-- `report` gets the full result. It quotes alert text, so keep it private.
-- `stale_after_hours`: the run fails when the newest record is older than this, because a silent log looks like good news.
+- `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report. It quotes alert text, so keep it private.
+- `max_gap_hours`: the run fails when the log has a longer gap anywhere in the last `quiet_hours`, because a silent or half-copied log looks like good news. Send a regular test alert, so that a quiet day has no gap.
 - `alertmanager_url`, optional: also send every alert to this Alertmanager.
 
-It prints one JSON line. It exits 1 when it fails, or when a record can't be read, because that record may be a lost alert.
+It prints one JSON line; its outcome counts are conditions with an open alert. It exits 1 when it fails, or when a record can't be read, because that record may be a lost alert.
 
 ## Work on it
 

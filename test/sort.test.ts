@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { type Json, splitObjects } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
-import { sortAlerts, toAlertmanager } from '../src/sort.ts';
+import { sortAlerts, summarize, toAlertmanager } from '../src/sort.ts';
 
 const HOUR = 3600_000;
 const unit = (name: string) => ({ systemd_unit: `${name}.service` });
@@ -35,8 +35,13 @@ const row = (id: string, more: Json = {}): Json => ({
 });
 const rules = { servedRepos: ['served'], incidentComponents: ['drafter'] };
 
-test('no record is lost when objects are joined, hold braces in text, or are cut short', () => {
-  assert.deepEqual(splitObjects('{"a":"}\\"{"}{"b":{}}\n{"c":'), ['{"a":"}\\"{"}', '{"b":{}}', '{"c":']);
+test('no record is lost unseen when objects are joined, hold braces in text, or are cut at either end', () => {
+  assert.deepEqual(splitObjects('"z":1}\n{"a":"}\\"{"}{"b":{}}\n{"c":'), [
+    '"z":1}',
+    '{"a":"}\\"{"}',
+    '{"b":{}}',
+    '{"c":',
+  ]);
 });
 
 test('an alert is never drafted unless its row says where the code is and how to check it', () => {
@@ -44,7 +49,8 @@ test('an alert is never drafted unless its row says where the code is and how to
     row('good'),
     row('drafter'),
     row('elsewhere', { owning_repo: 'other' }),
-    row('no-paths', { source_paths: [] }),
+    row('no-paths', { source_paths: ['', null] }),
+    row('no-check', { check: ' ' }),
     row('twin-a', { origin: 'systemd:twin.service' }),
     row('twin-b', { origin: 'systemd:twin.service' }),
     row('parent'),
@@ -58,6 +64,8 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('drafter'), [['drafter', 'incident']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
   assert.deepEqual(outcome('no-paths'), [['no-paths', 'person']]);
+  assert.deepEqual(outcome('no-check'), [['no-check', 'person']]);
+  assert.deepEqual(outcome('good', { alert_class: null }), [['good', 'fix-alert']]);
   assert.deepEqual(outcome('good', { severity_raw: null }), [['good', 'fix-alert']]);
   assert.deepEqual(outcome('good', { runtime: null }), [['unknown sender', 'fix-alert']]);
   for (const name of ['twin', 'gone', 'nobody'])
@@ -76,7 +84,25 @@ test('a cleared alert ends, one that fires again stays open, and one job never c
   assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', { ...cleared, identity_key: 'job-2' })), [1 + 24 * HOUR]);
 });
 
-test('a run fails on a silent log, a refused send or a misspelled setting, and never reports ok', async (t) => {
+test('two alerts that a sender gave no identity are both kept, with their messages', () => {
+  const anonymous = { identity_key: null, severity: 'warning', severity_raw: 'warning' };
+  const { firings } = sortAlerts(
+    [
+      fired(1, 'good', { ...anonymous, body: 'morning job failed' }),
+      fired(2, 'good', { ...anonymous, body: 'evening job failed' }),
+      fired(3, 'good', { ...anonymous, body: 'evening job failed', severity_raw: null }),
+    ],
+    indexRegistry([row('good')]),
+    rules,
+  );
+  const alerts = summarize(firings).flatMap((group) => group.alerts.map((a) => [group.outcome, a.message, a.records]));
+  assert.deepEqual(alerts, [
+    ['fix', 'morning job failed', 1],
+    ['fix-alert', 'evening job failed', 2],
+  ]);
+});
+
+test('a run fails on a gap in the log, an unknown component, a refused send or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
   const log = join(folder, 'log');
@@ -89,8 +115,8 @@ test('a run fails on a silent log, a refused send or a misspelled setting, and n
     log,
     registry: join(folder, 'registry'),
     report: join(folder, 'report.json'),
-    quiet_hours: 24,
-    stale_after_hours: 7,
+    quiet_hours: 6,
+    max_gap_hours: 7,
     served_repos: ['served'],
     incident_components: [],
   };
@@ -99,9 +125,11 @@ test('a run fails on a silent log, a refused send or a misspelled setting, and n
   const summary = await run(config, now);
   assert.equal(summary.outcome, 'unreadable_records');
   assert.equal(summary.fix, 1);
-  assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).items[0].component, 'good');
+  assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).items[0].alerts[0].message, 'job failed');
 
-  await assert.rejects(run(config, now + 8 * HOUR), /no record in the last 7 hours/);
+  await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /a gap of more than 7 hours/);
+  assert.equal(existsSync(settings.report), false);
+  await assert.rejects(run({ ...config, incident_components: ['draftr'] }, now), /draftr/);
   assert.throws(() => parseConfig(JSON.stringify({ ...settings, alertmanger_url: 'x' })), /alertmanger_url/);
 
   let status = 200;
@@ -123,4 +151,7 @@ test('a run fails on a silent log, a refused send or a misspelled setting, and n
   assert.deepEqual(received, ['/api/v2/alerts good']);
   status = 503;
   await assert.rejects(run(sending, now), /503/);
+
+  writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
+  await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
 });

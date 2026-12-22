@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { type AlertRecord, text } from './log.ts';
 import { type Component, type Registry, runtimeKey } from './registry.ts';
 
@@ -15,8 +16,8 @@ export interface Firing {
   readonly component: string;
   readonly condition: string;
   readonly instance: string;
-  readonly outcome: Outcome;
-  readonly reason: string;
+  outcome: Outcome;
+  reason: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
   readonly check: string;
@@ -38,8 +39,12 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     const runtime = runtimeKey(detail);
     const components = registry.get(runtime) ?? [];
     const component = components.length === 1 ? components[0] : undefined;
-    const condition = text(detail.alert_class) || text(detail.source) || 'unnamed';
-    const instance = text(detail.identity_key) || text(detail.dedup_key) || runtime;
+    const condition = text(detail.alert_class) || text(detail.source);
+    // Without an identity, only the same message is the same alert.
+    const instance =
+      text(detail.identity_key) ||
+      text(detail.dedup_key) ||
+      `message:${createHash('sha256').update(text(detail.body)).digest('hex').slice(0, 16)}`;
     const name = component?.id ?? (runtime || 'unknown sender');
     const key = JSON.stringify([name, condition, instance]);
     const firing = firings.get(key);
@@ -53,7 +58,9 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       informational++;
       continue;
     }
+    const fault = faultOf(runtime, components.length, condition, severity);
     if (firing) {
+      if (fault) Object.assign(firing, { outcome: 'fix-alert', reason: fault });
       firing.lastAt = at;
       firing.count++;
       firing.clearedAt = undefined;
@@ -61,18 +68,9 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       if (SEVERITIES.indexOf(severity) > SEVERITIES.indexOf(firing.severity)) firing.severity = severity;
       continue;
     }
-    const fault = !runtime
-      ? 'the record does not say what sent it'
-      : components.length === 0
-        ? `no registry row for ${runtime}`
-        : components.length > 1
-          ? `several registry rows for ${runtime}`
-          : !SEVERITIES.includes(severity)
-            ? 'the sender stated no known severity'
-            : '';
     firings.set(key, {
       component: name,
-      condition,
+      condition: condition || 'unnamed',
       instance,
       ...(fault || !component ? { outcome: 'fix-alert' as const, reason: fault } : place(component, rules)),
       repo: component?.repo ?? '',
@@ -87,6 +85,15 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     });
   }
   return { firings: [...firings.values()], informational };
+}
+
+/** What is wrong with the alert itself, or ''. */
+function faultOf(runtime: string, rows: number, condition: string, severity: string): string {
+  if (!runtime) return 'the record does not say what sent it';
+  if (rows === 0) return `no registry row for ${runtime}`;
+  if (rows > 1) return `several registry rows for ${runtime}`;
+  if (!condition) return 'the record names no condition';
+  return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
 function place(component: Component, rules: Rules): { outcome: Outcome; reason: string } {
@@ -111,11 +118,11 @@ export function toAlertmanager(firings: readonly Firing[], quietMs: number) {
       alertname: f.condition,
       component: f.component,
       instance: f.instance,
-      severity: f.severity || 'unknown',
       outcome: f.outcome,
       repo: f.repo,
     },
     annotations: {
+      severity: f.severity || 'unknown', // as a label, a rise would make a second alert
       summary: f.message.split('\n')[0] ?? '',
       message: f.message,
       reason: f.reason,
@@ -127,23 +134,29 @@ export function toAlertmanager(firings: readonly Firing[], quietMs: number) {
   }));
 }
 
-/** The report: one row per component and condition, which is one future issue. */
+/** The report: one row per component, condition and outcome, with every alert in it. */
 export function summarize(firings: readonly Firing[]) {
   const groups = Map.groupBy(firings, (f) => JSON.stringify([f.component, f.condition, f.outcome]));
-  return [...groups.values()].map((group) => {
-    const latest = group.reduce((a, b) => (b.lastAt > a.lastAt ? b : a));
+  return [...groups.values()].flatMap((group) => {
+    const [first] = group;
+    if (!first) return [];
+    const { component, condition, outcome, repo } = first;
     return {
-      component: latest.component,
-      condition: latest.condition,
-      outcome: latest.outcome,
-      reasons: [...new Set(group.map((f) => f.reason))],
-      repo: latest.repo,
-      severity: latest.severity || 'unknown',
-      firing: group.filter((f) => f.clearedAt === undefined).length,
-      cleared: group.filter((f) => f.clearedAt !== undefined).length,
-      records: group.reduce((n, f) => n + f.count, 0),
-      last_at: new Date(latest.lastAt).toISOString(),
-      message: latest.message,
+      component,
+      condition,
+      outcome,
+      repo,
+      open: group.filter((f) => f.clearedAt === undefined).length,
+      alerts: group.map((f) => ({
+        instance: f.instance,
+        open: f.clearedAt === undefined,
+        reason: f.reason,
+        severity: f.severity || 'unknown',
+        records: f.count,
+        first_at: new Date(f.firstAt).toISOString(),
+        last_at: new Date(f.lastAt).toISOString(),
+        message: f.message,
+      })),
     };
   });
 }

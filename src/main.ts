@@ -1,6 +1,6 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { isObject, type Json, readWindow } from './log.ts';
+import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { readRegistry } from './registry.ts';
 import { sortAlerts, summarize, toAlertmanager } from './sort.ts';
 
@@ -11,7 +11,7 @@ interface Config {
   registry: string;
   report: string;
   quiet_hours: number;
-  stale_after_hours: number;
+  max_gap_hours: number;
   served_repos: string[];
   incident_components: string[];
   /** Left out: report only. */
@@ -23,17 +23,22 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
   registry: 'string',
   report: 'string',
   quiet_hours: 'number',
-  stale_after_hours: 'number',
+  max_gap_hours: 'number',
   served_repos: 'list',
   incident_components: 'list',
   alertmanager_url: 'string',
 };
 
 export function parseConfig(source: string): Config {
-  const value: unknown = JSON.parse(source);
-  if (!isObject(value)) throw new Error('the configuration is not an object');
+  let value: unknown;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    throw new RunError('the configuration is not JSON'); // the parser's message quotes the file
+  }
+  if (!isObject(value)) throw new RunError('the configuration is not an object');
   for (const key of Object.keys(value))
-    if (!Object.hasOwn(KINDS, key)) throw new Error(`unknown configuration key ${key}`);
+    if (!Object.hasOwn(KINDS, key)) throw new RunError(`unknown configuration key ${key}`);
   for (const [key, kind] of Object.entries(KINDS)) {
     const field = value[key];
     if (field === undefined && key === 'alertmanager_url') continue;
@@ -43,18 +48,23 @@ export function parseConfig(source: string): Config {
         : kind === 'number'
           ? typeof field === 'number' && field > 0
           : typeof field === 'string' && field !== '';
-    if (!ok) throw new Error(`configuration key ${key} must be a ${kind}`);
+    if (!ok) throw new RunError(`configuration key ${key} must be a ${kind}`);
   }
   return value as unknown as Config;
 }
 
 export async function run(config: Config, now = Date.now()): Promise<Json> {
+  rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
   const { records, unreadable } = readWindow(config.log, now - quiet, now);
-  const newest = records.at(-1)?.at ?? 0;
-  if (now - newest > config.stale_after_hours * HOUR)
-    throw new Error(`the alert log has no record in the last ${config.stale_after_hours} hours`);
-  const { firings, informational } = sortAlerts(records, readRegistry(config.registry), {
+  const times = [now - quiet, ...records.map((record) => record.at), now];
+  if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
+    throw new RunError(`the alert log has a gap of more than ${config.max_gap_hours} hours`);
+  const registry = readRegistry(config.registry);
+  const known = new Set([...registry.values()].flat().map((component) => component.id));
+  for (const id of config.incident_components)
+    if (!known.has(id)) throw new RunError(`incident component ${id} has no registry row an alert can match`);
+  const { firings, informational } = sortAlerts(records, registry, {
     servedRepos: config.served_repos,
     incidentComponents: config.incident_components,
   });
@@ -65,10 +75,10 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
       body: JSON.stringify(toAlertmanager(firings, quiet)),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw new Error(`Alertmanager answered ${response.status}`);
+    if (!response.ok) throw new RunError(`Alertmanager answered ${response.status}`);
   }
   const conditions = summarize(firings);
-  const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome).length;
+  const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome && c.open > 0).length;
   const summary = {
     run_id: `alert-sorter:${new Date(now).toISOString()}`,
     step: 'sort',
@@ -77,8 +87,8 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
     records: records.length,
     unreadable,
     informational,
-    firings: firings.length,
-    conditions: conditions.length,
+    alerts: firings.length,
+    open: firings.filter((f) => f.clearedAt === undefined).length,
     fix: count('fix'),
     fix_alert: count('fix-alert'),
     incident: count('incident'),
@@ -92,13 +102,14 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [path] = process.argv.slice(2);
-    if (!path) throw new Error('usage: alert-sorter CONFIG.json');
+    if (!path) throw new RunError('usage: alert-sorter CONFIG.json');
     const summary = await run(parseConfig(readFileSync(path, 'utf8')));
     console.log(JSON.stringify(summary));
     // An unreadable record may be a lost alert, so the run fails after sorting the others.
     if (summary.unreadable) process.exitCode = 1;
   } catch (error) {
-    const reason = error instanceof Error ? error.message : 'unknown error';
+    // Any other error's text can quote private input, so only its kind is logged.
+    const reason = error instanceof RunError ? error.message : error instanceof Error ? error.name : 'unknown';
     console.log(
       JSON.stringify({
         run_id: `alert-sorter:${new Date().toISOString()}`,

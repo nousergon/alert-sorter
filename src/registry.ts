@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { isObject, type Json, text } from './log.ts';
+import { isObject, type Json, RunError, text } from './log.ts';
 
 export interface Component {
   readonly id: string;
@@ -18,10 +18,21 @@ const RUNTIME_FIELDS = ['lambda_function_name', 'github_workflow_ref', 'launchd_
 export function readRegistry(folder: string): Registry {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
-    .map((name): unknown => parse(readFileSync(join(folder, name), 'utf8'), { uniqueKeys: false }))
-    .filter((row) => isObject(row) && text(row.component_id) !== '') as Json[];
-  if (rows.length === 0) throw new Error('the registry has no rows');
+    .map((name) => readRow(folder, name))
+    .filter((row) => text(row.component_id) !== ''); // other files can share the folder
+  if (rows.length === 0) throw new RunError('the registry has no rows');
   return indexRegistry(rows);
+}
+
+function readRow(folder: string, name: string): Json {
+  let row: unknown;
+  try {
+    row = parse(readFileSync(join(folder, name), 'utf8'), { uniqueKeys: false });
+  } catch {
+    row = undefined; // the parser's message quotes the file
+  }
+  if (!isObject(row)) throw new RunError(`registry file ${name} is not a readable YAML mapping`);
+  return row;
 }
 
 export function indexRegistry(rows: readonly Json[]): Registry {
@@ -32,8 +43,8 @@ export function indexRegistry(rows: readonly Json[]): Registry {
     const component = {
       id: text(row.component_id),
       repo: text(row.owning_repo),
-      sourcePaths: Array.isArray(paths) ? paths.map(String) : [],
-      check: text(row.check),
+      sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
+      check: text(row.check).trim(),
     };
     const entry = { component, parent: text(row.parent_component) };
     for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
