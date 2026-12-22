@@ -1,0 +1,90 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { isObject, type Json, RunError, text } from './log.ts';
+
+export interface Component {
+  readonly id: string;
+  readonly repo: string;
+  readonly sourcePaths: readonly string[];
+  readonly check: string;
+}
+
+/** Registry rows, found by the runtime resource that each row says it runs as. */
+export type Registry = ReadonlyMap<string, readonly Component[]>;
+
+const RUNTIME_FIELDS = ['lambda_function_name', 'github_workflow_ref', 'launchd_label', 'systemd_unit'];
+
+export function readRegistry(folder: string): Registry {
+  const rows = readdirSync(folder)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .map((name) => readRow(folder, name))
+    .filter((row) => text(row.component_id) !== ''); // other files can share the folder
+  if (rows.length === 0) throw new RunError('the registry has no rows');
+  return indexRegistry(rows);
+}
+
+function readRow(folder: string, name: string): Json {
+  let row: unknown;
+  try {
+    row = parse(readFileSync(join(folder, name), 'utf8'), { uniqueKeys: false });
+  } catch {
+    row = undefined; // the parser's message quotes the file
+  }
+  if (!isObject(row)) throw new RunError(`registry file ${name} is not a readable YAML mapping`);
+  return row;
+}
+
+export function indexRegistry(rows: readonly Json[]): Registry {
+  const found = new Map<string, { component: Component; parent: string }[]>();
+  for (const row of rows) {
+    if (row.lifecycle === 'retired') continue;
+    const paths = row.source_paths;
+    const component = {
+      id: text(row.component_id),
+      repo: text(row.owning_repo),
+      sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
+      check: text(row.check).trim(),
+    };
+    const entry = { component, parent: text(row.parent_component) };
+    for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
+  }
+  // A check that runs inside its parent's process is part of the parent.
+  return new Map(
+    [...found].map(([key, entries]) => [
+      key,
+      entries
+        .filter(({ parent }) => !entries.some(({ component }) => component.id === parent))
+        .map(({ component }) => component),
+    ]),
+  );
+}
+
+function originKeys(row: Json): Set<string> {
+  const origin = (text(row.origin).split('#')[0] ?? '').trim();
+  const keys = new Set<string>();
+  const unit = /^systemd:(.+)\.(?:service|timer)$/.exec(origin)?.[1];
+  const agent = /\/Library\/LaunchAgents\/([^/]+)\.plist$/.exec(origin)?.[1];
+  if (unit) keys.add(`systemd_unit=${unit}.service`);
+  else if (agent) keys.add(`launchd_label=${agent}`);
+  else if (origin.startsWith('aws:lambda:')) keys.add(`lambda_function_name=${origin.slice('aws:lambda:'.length)}`);
+  else if (origin.includes('/.github/workflows/')) keys.add(`github_workflow_ref=${origin}`);
+  if (origin.includes('lambda') || row.substrate === 'lambda') {
+    const aliases = Array.isArray(row.alias_ids) ? row.alias_ids : [];
+    for (const name of [row.component_id, ...aliases]) keys.add(`lambda_function_name=${String(name)}`);
+  }
+  return keys;
+}
+
+/** The runtime resource that sent a record, as a registry key, or "" when it names none. */
+export function runtimeKey(detail: Json): string {
+  const runtime = isObject(detail.runtime) ? detail.runtime : {};
+  for (const field of RUNTIME_FIELDS) {
+    const value = text(runtime[field]);
+    if (field === 'github_workflow_ref' && value)
+      // owner/repo/.github/workflows/x.yml@ref becomes repo/.github/workflows/x.yml
+      return `${field}=${value.replace(/@.*/, '').replace(/^[^/]+\//, '')}`;
+    if (value) return `${field}=${value}`;
+  }
+  return '';
+}

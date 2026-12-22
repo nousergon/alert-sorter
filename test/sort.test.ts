@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { type Json, readRecords } from '../src/log.ts';
+import { parseConfig, run } from '../src/main.ts';
+import { indexRegistry } from '../src/registry.ts';
+import { sortAlerts, summarize, toAlertmanager } from '../src/sort.ts';
+
+const HOUR = 3600_000;
+const unit = (name: string) => ({ systemd_unit: `${name}.service` });
+const fired = (at: number, name: string, more: Json = {}) => ({
+  at,
+  detail: {
+    alert_class: 'job_failed',
+    identity_key: 'job-1',
+    severity: 'error',
+    severity_raw: 'error',
+    state: 'opened',
+    body: 'job failed',
+    runtime: unit(name),
+    ...more,
+  },
+});
+const row = (id: string, more: Json = {}): Json => ({
+  component_id: id,
+  owning_repo: 'served',
+  origin: `systemd:${id}.timer`,
+  source_paths: ['src/job.py'],
+  check: 'pytest tests/test_job.py',
+  ...more,
+});
+const rules = { servedRepos: ['served'], incidentComponents: ['drafter'] };
+
+test('a damaged record never hides itself or the whole records around it', () => {
+  const one = '{"time":"2026-01-01T00:00:00Z","detail":{"n":1,"body":"}\\"{"}}';
+  const two = one.replace('"n":1', '"n":2');
+  const read = (source: string) => {
+    const { records, damaged } = readRecords(source);
+    return [damaged, ...records.map(({ detail }) => detail.n)];
+  };
+  assert.deepEqual(read(`${one}${two}\n`), [false, 1, 2]);
+  for (const cut of [10, 45, 60, one.length - 1]) {
+    assert.deepEqual(read(`${one}${one.slice(0, cut)}${two}`), [true, 1, 2], `cut at ${cut}`);
+    assert.deepEqual(read(`${one.slice(cut)}${two}`), [true, 2], `cut before ${cut}`);
+    assert.deepEqual(read(`${one}${two.slice(0, cut)}`), [true, 1], `cut at the end, ${cut}`);
+  }
+  assert.deepEqual(read(`{"detail":{}}${two}`), [true, 2]);
+});
+
+test('an alert is never drafted unless its row says where the code is and how to check it', () => {
+  const registry = indexRegistry([
+    row('good'),
+    row('drafter'),
+    row('elsewhere', { owning_repo: 'other' }),
+    row('no-paths', { source_paths: ['', null] }),
+    row('no-check', { check: ' ' }),
+    row('twin-a', { origin: 'systemd:twin.service' }),
+    row('twin-b', { origin: 'systemd:twin.service' }),
+    row('parent'),
+    row('child', { origin: 'systemd:parent.service', parent_component: 'parent' }),
+    row('gone', { lifecycle: 'retired' }),
+  ]);
+  const outcome = (name: string, more?: Json) =>
+    sortAlerts([fired(0, name, more)], registry, rules).firings.map((f) => [f.component, f.outcome]);
+  assert.deepEqual(outcome('good'), [['good', 'fix']]);
+  assert.deepEqual(outcome('parent'), [['parent', 'fix']]);
+  assert.deepEqual(outcome('drafter'), [['drafter', 'incident']]);
+  assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
+  assert.deepEqual(outcome('no-paths'), [['no-paths', 'person']]);
+  assert.deepEqual(outcome('no-check'), [['no-check', 'person']]);
+  assert.deepEqual(outcome('good', { alert_class: null }), [['good', 'fix-alert']]);
+  assert.deepEqual(outcome('good', { severity_raw: null }), [['good', 'fix-alert']]);
+  assert.deepEqual(outcome('good', { runtime: null }), [['unknown sender', 'fix-alert']]);
+  for (const name of ['twin', 'gone', 'nobody'])
+    assert.deepEqual(outcome(name), [[`systemd_unit=${name}.service`, 'fix-alert']]);
+  assert.deepEqual(outcome('good', { severity: 'info', severity_raw: 'info' }), []);
+});
+
+test('a cleared alert ends, one that fires again stays open, and one job never clears another', () => {
+  const cleared = { state: 'cleared', severity: 'info', severity_raw: 'info' };
+  const ends = (...records: Parameters<typeof sortAlerts>[0]) =>
+    toAlertmanager(sortAlerts(records, indexRegistry([row('good')]), rules).firings, 24 * HOUR).map((a) =>
+      Date.parse(a.endsAt),
+    );
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared)), [2]);
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared), fired(3, 'good')), [3 + 24 * HOUR]);
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', { ...cleared, identity_key: 'job-2' })), [1 + 24 * HOUR]);
+});
+
+test('two alerts that a sender gave no identity are both kept, with their messages', () => {
+  const anonymous = { identity_key: null, severity: 'warning', severity_raw: 'warning' };
+  const { firings } = sortAlerts(
+    [
+      fired(1, 'good', { ...anonymous, body: 'morning job failed' }),
+      fired(2, 'good', { ...anonymous, body: 'evening job failed' }),
+      fired(3, 'good', { ...anonymous, body: 'evening job failed', severity_raw: null }),
+    ],
+    indexRegistry([row('good')]),
+    rules,
+  );
+  const alerts = summarize(firings).flatMap((group) => group.alerts.map((a) => [group.outcome, a.message, a.records]));
+  assert.deepEqual(alerts, [
+    ['fix', 'morning job failed', 1],
+    ['fix-alert', 'evening job failed', 2],
+  ]);
+});
+
+test('a run fails without proof that the log was written, on an unknown component, a refused send or a misspelled setting, and never reports ok', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
+  const now = Date.parse('2026-01-02T01:00:00Z');
+  const log = join(folder, 'log');
+  mkdirSync(join(log, 'dt=2026-01-01'), { recursive: true });
+  const { detail } = fired(0, 'good');
+  const line = (extra: Json) => JSON.stringify({ time: '2026-01-01T23:00:00Z', detail: extra });
+  const probe = line({ origin: 'probe', severity: 'info', severity_raw: 'info' });
+  writeFileSync(join(log, 'dt=2026-01-01', 'a'), `${probe}${line(detail)}{"time":`);
+  mkdirSync(join(folder, 'registry'));
+  writeFileSync(join(folder, 'registry', 'good.yaml'), JSON.stringify(row('good')));
+  const settings = {
+    log,
+    registry: join(folder, 'registry'),
+    report: join(folder, 'report.json'),
+    quiet_hours: 6,
+    probe_origin: 'probe',
+    max_gap_hours: 7,
+    served_repos: ['served'],
+    incident_components: [],
+  };
+  const config = parseConfig(JSON.stringify(settings));
+
+  const summary = await run(config, now);
+  assert.equal(summary.outcome, 'ok');
+  assert.equal(summary.unreadable, 1);
+  assert.equal(summary.fix, 1);
+  const messages = JSON.parse(readFileSync(settings.report, 'utf8')).items.map((item: Json) => [
+    item.outcome,
+    (item.alerts as Json[])[0]?.message,
+  ]);
+  assert.deepEqual(messages, [
+    ['fix', 'job failed'],
+    ['fix-alert', 'dt=2026-01-01/a holds text that is no readable record'],
+  ]);
+
+  await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
+  assert.equal(existsSync(settings.report), false);
+  await assert.rejects(run({ ...config, log: join(folder, 'nowhere') }, now), /no test alert/);
+  await assert.rejects(run({ ...config, probe_origin: 'other' }, now), /no test alert/);
+  await assert.rejects(run({ ...config, incident_components: ['draftr'] }, now), /draftr/);
+  assert.throws(() => parseConfig(JSON.stringify({ ...settings, alertmanger_url: 'x' })), /alertmanger_url/);
+
+  let status = 200;
+  const received: string[] = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', (chunk) => {
+      body += chunk;
+    });
+    request.on('end', () => {
+      received.push(`${request.url} ${JSON.parse(body)[0].labels.component}`);
+      response.writeHead(status).end();
+    });
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise((resolve) => server.once('listening', resolve));
+  const sending = { ...config, alertmanager_url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  assert.equal((await run(sending, now)).sent, true);
+  assert.deepEqual(received, ['/api/v2/alerts good']);
+  status = 503;
+  await assert.rejects(run(sending, now), /503/);
+
+  writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
+  await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
+});
