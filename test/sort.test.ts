@@ -102,16 +102,16 @@ test('an alert is never drafted unless its row says where the code is and how to
 
 test('a failure that a watcher reports belongs to the component that failed, not to the watcher', () => {
   const registry = indexRegistry([row('watchdog'), row('job', { owning_repo: 'other' })]);
-  const watched = { ...rules, watchers: { 'watchdog.service': /^failed-(.+\.(?:service|timer))-/ } };
-  const about = (identity_key: string) =>
-    sortAlerts([fired(0, 'watchdog', { identity_key })], registry, watched).firings.map((f) => [
+  const watched = { ...rules, watchers: { 'watchdog.service': /^not answering: (.+\.(?:service|timer))$/ } };
+  const about = (body: string) =>
+    sortAlerts([fired(0, 'watchdog', { body, identity_key: 'cut-sho' })], registry, watched).firings.map((f) => [
       f.component,
       f.outcome,
     ]);
-  assert.deepEqual(about('failed-job.timer-1'), [['job', 'person']]);
-  assert.deepEqual(about('failed-job.service-1'), [['job', 'person']]);
-  assert.deepEqual(about('failed-stranger.timer-1'), [['watchdog', 'fix']]);
-  assert.deepEqual(about('disk-full'), [['watchdog', 'fix']]);
+  assert.deepEqual(about('not answering: job.timer'), [['job', 'person']]);
+  assert.deepEqual(about('not answering: job.service'), [['job', 'person']]);
+  assert.deepEqual(about('not answering: stranger.timer'), [['watchdog', 'fix']]);
+  assert.deepEqual(about('disk full'), [['watchdog', 'fix']]);
 });
 
 test('a cleared alert ends, one that fires again stays open, and one job never clears another', () => {

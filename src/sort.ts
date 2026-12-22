@@ -7,7 +7,7 @@ export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
-  /** For a unit that watches others: how to find the failed unit's name in an alert's identity. */
+  /** For a unit that watches others: how to find the failed unit's name in an alert's body. */
   readonly watchers?: Readonly<Record<string, RegExp>>;
 }
 
@@ -95,7 +95,8 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
 /** The unit that a watcher's alert is about, as a registry key, or "" when it has no row of its own. */
 function subjectKey(detail: Json, registry: Registry, rules: Rules): string {
   const pattern = rules.watchers?.[runtimeKey(detail).replace(/^.*?=/, '')];
-  const unit = pattern?.exec(text(detail.identity_key))?.[1];
+  // Not from the identity: senders may cut it short, and half a name can't be told from no name.
+  const unit = pattern?.exec(text(detail.body))?.[1];
   const key = `systemd_unit=${unit?.replace(/\.timer$/, '.service')}`;
   return rowsOf(registry, key).length === 1 ? key : '';
 }
