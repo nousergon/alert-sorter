@@ -42,7 +42,7 @@ node src/main.ts config.json
 
 It prints one JSON line; its outcome counts are conditions with an open alert. It exits 1 when it fails.
 
-A record that can't be read may be a lost alert, so it is reported as an open `fix-alert` that names its file, and the other alerts are still sorted.
+Text in the log that is no readable record may be a lost alert. It is reported as an open `fix-alert` that names its file, and the whole records around it are still sorted.
 
 ## Work on it
 

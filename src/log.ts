@@ -17,38 +17,46 @@ export const isObject = (value: unknown): value is Json =>
 export class RunError extends Error {}
 
 /**
- * Split JSON objects written one after another, with or without newlines between them.
- * Text that belongs to no whole object is returned too: it fails to parse, so it is counted.
+ * Read JSON records written one after another, with or without newlines between them.
+ * After text that is no record, reading resumes at the next whole record, so a damaged one never takes
+ * its neighbours with it. `damaged` says whether there was such text.
  */
-export function splitObjects(source: string): string[] {
-  const found: string[] = [];
-  let start = 0;
+export function readRecords(source: string): { records: AlertRecord[]; damaged: boolean } {
+  const records: AlertRecord[] = [];
+  let damaged = false;
+  let done = 0;
+  for (let at = source.indexOf('{'); at >= 0; at = source.indexOf('{', at)) {
+    const end = objectEnd(source, at);
+    const record = end < 0 ? undefined : parseRecord(source.slice(at, end));
+    if (record) {
+      records.push(record);
+      damaged ||= source.slice(done, at).trim() !== '';
+      done = end;
+      at = end;
+    } else at++;
+  }
+  return { records, damaged: damaged || source.slice(done).trim() !== '' };
+}
+
+/** The end of the object that starts at `start`, or -1 when it never closes. */
+function objectEnd(source: string, start: number): number {
   let depth = 0;
   let quoted = false;
-  const take = (end: number) => {
-    const piece = source.slice(start, end).trim();
-    if (piece) found.push(piece);
-    start = end;
-  };
-  for (let i = 0; i < source.length; i++) {
+  for (let i = start; i < source.length; i++) {
     const c = source[i];
     if (quoted) {
       if (c === '\\') i++;
       else if (c === '"') quoted = false;
-    } else if (c === '{') {
-      if (depth++ === 0) take(i);
-    } else if (depth > 0) {
-      if (c === '"') quoted = true;
-      else if (c === '}' && --depth === 0) take(i + 1);
-    }
+    } else if (c === '"') quoted = true;
+    else if (c === '{') depth++;
+    else if (c === '}' && --depth === 0) return i + 1;
   }
-  take(source.length);
-  return found;
+  return -1;
 }
 
 /**
  * Read the records of the window from a log kept in `dt=YYYY-MM-DD` folders.
- * One that can't be read may be a lost alert, so it becomes an alert that names its file.
+ * Text that can't be read may be a lost alert, so it becomes an alert that names its file.
  */
 export function readWindow(folder: string, from: number, to: number) {
   const records: AlertRecord[] = [];
@@ -58,12 +66,11 @@ export function readWindow(folder: string, from: number, to: number) {
     const partition = join(folder, `dt=${new Date(d).toISOString().slice(0, 10)}`);
     if (!existsSync(partition)) continue;
     for (const name of readdirSync(partition).sort()) {
-      for (const source of splitObjects(readFileSync(join(partition, name), 'utf8'))) {
-        const record = parseRecord(source);
-        if (!record) {
-          unreadable++;
-          records.push({ at: Math.min(d + day - 1, to), detail: lostRecord(`${basename(partition)}/${name}`) });
-        } else if (record.at >= from && record.at <= to) records.push(record);
+      const file = readRecords(readFileSync(join(partition, name), 'utf8'));
+      records.push(...file.records.filter(({ at }) => at >= from && at <= to));
+      if (file.damaged) {
+        unreadable++;
+        records.push({ at: Math.min(d + day - 1, to), detail: lostRecord(`${basename(partition)}/${name}`) });
       }
     }
   }
@@ -76,7 +83,7 @@ const lostRecord = (file: string): Json => ({
   identity_key: file,
   severity: 'error',
   severity_raw: 'error',
-  body: `${file} holds a record that can't be read`,
+  body: `${file} holds text that is no readable record`,
 });
 
 function parseRecord(source: string): AlertRecord | undefined {

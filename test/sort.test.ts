@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { type Json, splitObjects } from '../src/log.ts';
+import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts, summarize, toAlertmanager } from '../src/sort.ts';
@@ -35,13 +35,20 @@ const row = (id: string, more: Json = {}): Json => ({
 });
 const rules = { servedRepos: ['served'], incidentComponents: ['drafter'] };
 
-test('no record is lost unseen when objects are joined, hold braces in text, or are cut at either end', () => {
-  assert.deepEqual(splitObjects('"z":1}\n{"a":"}\\"{"}{"b":{}}\n{"c":'), [
-    '"z":1}',
-    '{"a":"}\\"{"}',
-    '{"b":{}}',
-    '{"c":',
-  ]);
+test('a damaged record never hides itself or the whole records around it', () => {
+  const one = '{"time":"2026-01-01T00:00:00Z","detail":{"n":1,"body":"}\\"{"}}';
+  const two = one.replace('"n":1', '"n":2');
+  const read = (source: string) => {
+    const { records, damaged } = readRecords(source);
+    return [damaged, ...records.map(({ detail }) => detail.n)];
+  };
+  assert.deepEqual(read(`${one}${two}\n`), [false, 1, 2]);
+  for (const cut of [10, 45, 60, one.length - 1]) {
+    assert.deepEqual(read(`${one}${one.slice(0, cut)}${two}`), [true, 1, 2], `cut at ${cut}`);
+    assert.deepEqual(read(`${one.slice(cut)}${two}`), [true, 2], `cut before ${cut}`);
+    assert.deepEqual(read(`${one}${two.slice(0, cut)}`), [true, 1], `cut at the end, ${cut}`);
+  }
+  assert.deepEqual(read(`{"detail":{}}${two}`), [true, 2]);
 });
 
 test('an alert is never drafted unless its row says where the code is and how to check it', () => {
@@ -135,7 +142,7 @@ test('a run fails without proof that the log was written, on an unknown componen
   ]);
   assert.deepEqual(messages, [
     ['fix', 'job failed'],
-    ['fix-alert', "dt=2026-01-01/a holds a record that can't be read"],
+    ['fix-alert', 'dt=2026-01-01/a holds text that is no readable record'],
   ]);
 
   await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
