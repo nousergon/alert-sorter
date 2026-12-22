@@ -7,8 +7,6 @@ export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
-  /** Components that must never repair themselves. */
-  readonly incidentComponents: readonly string[];
 }
 
 /** One firing of one condition: what Alertmanager calls an alert. */
@@ -72,7 +70,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       component: name,
       condition: condition || 'unnamed',
       instance,
-      ...(fault || !component ? { outcome: 'fix-alert' as const, reason: fault } : place(component, rules)),
+      ...(fault || !component ? { outcome: 'fix-alert' as const, reason: fault } : place(component, condition, rules)),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
       check: component?.check ?? '',
@@ -96,9 +94,14 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
   return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
-function place(component: Component, rules: Rules): { outcome: Outcome; reason: string } {
-  if (rules.incidentComponents.includes(component.id))
-    return { outcome: 'incident', reason: 'this component must not repair itself' };
+function place(component: Component, condition: string, rules: Rules): { outcome: Outcome; reason: string } {
+  const named = (name: string) => component.exceptions.find((exception) => exception.name === name);
+  const exception = named(condition) ?? named('');
+  if (exception)
+    return {
+      outcome: exception.outcome,
+      reason: `its registry row says: ${exception.action || 'no first step given'}`,
+    };
   if (!rules.servedRepos.includes(component.repo))
     return {
       outcome: 'person',

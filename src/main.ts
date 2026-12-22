@@ -15,7 +15,6 @@ interface Config {
   probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
-  incident_components: string[];
   /** Left out: report only. */
   alertmanager_url?: string;
 }
@@ -28,7 +27,6 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
   probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
-  incident_components: 'list',
   alertmanager_url: 'string',
 };
 
@@ -66,12 +64,8 @@ export async function run(config: Config, now: number): Promise<Json> {
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
   const registry = readRegistry(config.registry);
-  const known = new Set([...registry.values()].flat().map((component) => component.id));
-  for (const id of config.incident_components)
-    if (!known.has(id)) throw new RunError(`incident component ${id} has no registry row an alert can match`);
   const { firings, informational } = sortAlerts(records, registry, {
     servedRepos: config.served_repos,
-    incidentComponents: config.incident_components,
   });
   if (config.alertmanager_url) {
     const response = await fetch(new URL('/api/v2/alerts', config.alertmanager_url), {

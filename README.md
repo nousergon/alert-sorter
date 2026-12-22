@@ -5,9 +5,9 @@ Puts every alert in one of four places by fixed rules, with no model. The first 
 | Outcome     | When                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
 | `fix-alert` | The alert itself is wrong: no sender, a sender with no registry row or several, no condition, or no known severity |
-| `incident`  | The component is one that must not repair itself, such as the program that drafts fixes                            |
+| `incident`  | The registry row lists the alert, or the component's other alerts, with `goes_to: incident`                        |
 | `fix`       | Its repository takes drafted fixes, and its registry row has `source_paths` and `check`                            |
-| `person`    | Everything else, with the reason                                                                                   |
+| `person`    | Everything else, and what the row lists with `goes_to: person`; the reason says which                              |
 
 An alert is open until its sender clears it, or until it has been quiet for `quiet_hours`.
 
@@ -30,13 +30,12 @@ The second argument is the time just before the log was copied. The window of `q
   "quiet_hours": 24,
   "probe_origin": "alert-probe",
   "max_gap_hours": 7,
-  "served_repos": ["my-service"],
-  "incident_components": ["my-fix-drafter"]
+  "served_repos": ["my-service"]
 }
 ```
 
 - `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `origin`, `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
-- `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`.
+- `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`. Its optional `alerts` list names the alerts that are not repaired automatically: `name` (the alert's `alert_class` or `source`; left out, all others), `goes_to` (`incident` or `person`) and `action`, the first step.
 - `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report. It quotes alert text, so keep it private.
 - `probe_origin`: the `origin` of your regular test alerts. They prove that the log is written and was copied whole.
 - `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.

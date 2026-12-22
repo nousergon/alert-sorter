@@ -34,7 +34,7 @@ const row = (id: string, more: Json = {}): Json => ({
   check: 'pytest tests/test_job.py',
   ...more,
 });
-const rules = { servedRepos: ['served'], incidentComponents: ['drafter'] };
+const rules = { servedRepos: ['served'] };
 
 test('a damaged record never hides itself or the whole records around it', () => {
   const one = '{"time":"2026-01-01T00:00:00Z","detail":{"n":1,"body":"}\\"{"}}';
@@ -55,7 +55,10 @@ test('a damaged record never hides itself or the whole records around it', () =>
 test('an alert is never drafted unless its row says where the code is and how to check it', () => {
   const registry = indexRegistry([
     row('good'),
-    row('drafter'),
+    row('drafter', { alerts: [{ goes_to: 'incident', action: 'Restart it.' }] }),
+    row('mixed', { alerts: [{ name: 'job_failed', goes_to: 'person', action: 'Look.' }] }),
+    row('garbled', { alerts: 'job_failed' }),
+    row('blank', { alerts: null }),
     row('elsewhere', { owning_repo: 'other' }),
     row('no-paths', { source_paths: ['', null] }),
     row('no-check', { check: ' ' }),
@@ -70,6 +73,10 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('good'), [['good', 'fix']]);
   assert.deepEqual(outcome('parent'), [['parent', 'fix']]);
   assert.deepEqual(outcome('drafter'), [['drafter', 'incident']]);
+  assert.deepEqual(outcome('mixed'), [['mixed', 'person']]);
+  assert.deepEqual(outcome('mixed', { alert_class: 'other' }), [['mixed', 'fix']]);
+  assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
+  assert.deepEqual(outcome('blank'), [['blank', 'person']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
   assert.deepEqual(outcome('no-paths'), [['no-paths', 'person']]);
   assert.deepEqual(outcome('no-check'), [['no-check', 'person']]);
@@ -110,7 +117,7 @@ test('two alerts that a sender gave no identity are both kept, with their messag
   ]);
 });
 
-test('a run fails without proof that the log was written, on an unknown component, a refused send or a misspelled setting, and never reports ok', async (t) => {
+test('a run fails without proof that the log was written, on a refused send or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
   const log = join(folder, 'log');
@@ -129,7 +136,6 @@ test('a run fails without proof that the log was written, on an unknown componen
     probe_origin: 'probe',
     max_gap_hours: 7,
     served_repos: ['served'],
-    incident_components: [],
   };
   const config = parseConfig(JSON.stringify(settings));
 
@@ -150,7 +156,6 @@ test('a run fails without proof that the log was written, on an unknown componen
   assert.equal(existsSync(settings.report), false);
   await assert.rejects(run({ ...config, log: join(folder, 'nowhere') }, now), /no test alert/);
   await assert.rejects(run({ ...config, probe_origin: 'other' }, now), /no test alert/);
-  await assert.rejects(run({ ...config, incident_components: ['draftr'] }, now), /draftr/);
   writeFileSync(join(folder, 'config.json'), JSON.stringify(settings));
   const command = (...end: string[]) =>
     spawnSync(process.execPath, [join(import.meta.dirname, '../src/main.ts'), join(folder, 'config.json'), ...end])
