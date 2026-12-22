@@ -26,19 +26,23 @@ node src/main.ts config.json
   "registry": "/var/lib/alert-sorter/registry",
   "report": "/var/lib/alert-sorter/report.json",
   "quiet_hours": 24,
+  "probe_origin": "alert-probe",
   "max_gap_hours": 7,
   "served_repos": ["my-service"],
   "incident_components": ["my-fix-drafter"]
 }
 ```
 
-- `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
+- `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `origin`, `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
 - `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`.
 - `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report. It quotes alert text, so keep it private.
-- `max_gap_hours`: the run fails when the log has a longer gap anywhere in the last `quiet_hours`, because a silent or half-copied log looks like good news. Send a regular test alert, so that a quiet day has no gap.
+- `probe_origin`: the `origin` of your regular test alerts. They prove that the log is written and was copied whole.
+- `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.
 - `alertmanager_url`, optional: also send every alert to this Alertmanager.
 
-It prints one JSON line; its outcome counts are conditions with an open alert. It exits 1 when it fails, or when a record can't be read, because that record may be a lost alert.
+It prints one JSON line; its outcome counts are conditions with an open alert. It exits 1 when it fails.
+
+A record that can't be read may be a lost alert, so it is reported as an open `fix-alert` that names its file, and the other alerts are still sorted.
 
 ## Work on it
 

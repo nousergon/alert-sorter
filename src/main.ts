@@ -11,6 +11,8 @@ interface Config {
   registry: string;
   report: string;
   quiet_hours: number;
+  /** The `origin` of the regular test alerts that prove the log is being written. */
+  probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
   incident_components: string[];
@@ -23,6 +25,7 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
   registry: 'string',
   report: 'string',
   quiet_hours: 'number',
+  probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
   incident_components: 'list',
@@ -57,9 +60,11 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
   const { records, unreadable } = readWindow(config.log, now - quiet, now);
-  const times = [now - quiet, ...records.map((record) => record.at), now];
+  const probes = records.filter(({ detail }) => detail.origin === config.probe_origin).map(({ at }) => at);
+  if (probes.length === 0) throw new RunError('the alert log holds no test alert');
+  const times = [now - quiet, ...probes, now];
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
-    throw new RunError(`the alert log has a gap of more than ${config.max_gap_hours} hours`);
+    throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
   const registry = readRegistry(config.registry);
   const known = new Set([...registry.values()].flat().map((component) => component.id));
   for (const id of config.incident_components)
@@ -82,7 +87,7 @@ export async function run(config: Config, now = Date.now()): Promise<Json> {
   const summary = {
     run_id: `alert-sorter:${new Date(now).toISOString()}`,
     step: 'sort',
-    outcome: unreadable ? 'unreadable_records' : 'ok',
+    outcome: 'ok',
     sent: config.alertmanager_url !== undefined,
     records: records.length,
     unreadable,
@@ -105,8 +110,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!path) throw new RunError('usage: alert-sorter CONFIG.json');
     const summary = await run(parseConfig(readFileSync(path, 'utf8')));
     console.log(JSON.stringify(summary));
-    // An unreadable record may be a lost alert, so the run fails after sorting the others.
-    if (summary.unreadable) process.exitCode = 1;
   } catch (error) {
     // Any other error's text can quote private input, so only its kind is logged.
     const reason = error instanceof RunError ? error.message : error instanceof Error ? error.name : 'unknown';

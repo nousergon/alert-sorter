@@ -1,5 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 export type Json = Record<string, unknown>;
 
@@ -46,7 +46,10 @@ export function splitObjects(source: string): string[] {
   return found;
 }
 
-/** Read the records of the window from a log kept in `dt=YYYY-MM-DD` folders. */
+/**
+ * Read the records of the window from a log kept in `dt=YYYY-MM-DD` folders.
+ * One that can't be read may be a lost alert, so it becomes an alert that names its file.
+ */
 export function readWindow(folder: string, from: number, to: number) {
   const records: AlertRecord[] = [];
   let unreadable = 0;
@@ -57,14 +60,24 @@ export function readWindow(folder: string, from: number, to: number) {
     for (const name of readdirSync(partition).sort()) {
       for (const source of splitObjects(readFileSync(join(partition, name), 'utf8'))) {
         const record = parseRecord(source);
-        if (!record) unreadable++;
-        else if (record.at >= from && record.at <= to) records.push(record);
+        if (!record) {
+          unreadable++;
+          records.push({ at: Math.min(d + day - 1, to), detail: lostRecord(`${basename(partition)}/${name}`) });
+        } else if (record.at >= from && record.at <= to) records.push(record);
       }
     }
   }
   records.sort((a, b) => a.at - b.at);
   return { records, unreadable };
 }
+
+const lostRecord = (file: string): Json => ({
+  source: 'unreadable record',
+  identity_key: file,
+  severity: 'error',
+  severity_raw: 'error',
+  body: `${file} holds a record that can't be read`,
+});
 
 function parseRecord(source: string): AlertRecord | undefined {
   try {

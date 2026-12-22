@@ -102,13 +102,15 @@ test('two alerts that a sender gave no identity are both kept, with their messag
   ]);
 });
 
-test('a run fails on a gap in the log, an unknown component, a refused send or a misspelled setting, and never reports ok', async (t) => {
+test('a run fails without proof that the log was written, on an unknown component, a refused send or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
   const log = join(folder, 'log');
   mkdirSync(join(log, 'dt=2026-01-01'), { recursive: true });
   const { detail } = fired(0, 'good');
-  writeFileSync(join(log, 'dt=2026-01-01', 'a'), `${JSON.stringify({ time: '2026-01-01T23:00:00Z', detail })}{"time":`);
+  const line = (extra: Json) => JSON.stringify({ time: '2026-01-01T23:00:00Z', detail: extra });
+  const probe = line({ origin: 'probe', severity: 'info', severity_raw: 'info' });
+  writeFileSync(join(log, 'dt=2026-01-01', 'a'), `${probe}${line(detail)}{"time":`);
   mkdirSync(join(folder, 'registry'));
   writeFileSync(join(folder, 'registry', 'good.yaml'), JSON.stringify(row('good')));
   const settings = {
@@ -116,6 +118,7 @@ test('a run fails on a gap in the log, an unknown component, a refused send or a
     registry: join(folder, 'registry'),
     report: join(folder, 'report.json'),
     quiet_hours: 6,
+    probe_origin: 'probe',
     max_gap_hours: 7,
     served_repos: ['served'],
     incident_components: [],
@@ -123,12 +126,22 @@ test('a run fails on a gap in the log, an unknown component, a refused send or a
   const config = parseConfig(JSON.stringify(settings));
 
   const summary = await run(config, now);
-  assert.equal(summary.outcome, 'unreadable_records');
+  assert.equal(summary.outcome, 'ok');
+  assert.equal(summary.unreadable, 1);
   assert.equal(summary.fix, 1);
-  assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).items[0].alerts[0].message, 'job failed');
+  const messages = JSON.parse(readFileSync(settings.report, 'utf8')).items.map((item: Json) => [
+    item.outcome,
+    (item.alerts as Json[])[0]?.message,
+  ]);
+  assert.deepEqual(messages, [
+    ['fix', 'job failed'],
+    ['fix-alert', "dt=2026-01-01/a holds a record that can't be read"],
+  ]);
 
-  await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /a gap of more than 7 hours/);
+  await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
   assert.equal(existsSync(settings.report), false);
+  await assert.rejects(run({ ...config, log: join(folder, 'nowhere') }, now), /no test alert/);
+  await assert.rejects(run({ ...config, probe_origin: 'other' }, now), /no test alert/);
   await assert.rejects(run({ ...config, incident_components: ['draftr'] }, now), /draftr/);
   assert.throws(() => parseConfig(JSON.stringify({ ...settings, alertmanger_url: 'x' })), /alertmanger_url/);
 
