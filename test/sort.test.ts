@@ -57,6 +57,12 @@ test('an alert is never drafted unless its row says where the code is and how to
     row('good'),
     row('drafter', { alerts: [{ goes_to: 'incident', action: 'Restart it.' }] }),
     row('mixed', { alerts: [{ name: 'job_failed', goes_to: 'person', action: 'Look.' }] }),
+    row('both', {
+      alerts: [
+        { goes_to: 'person', action: 'Look.' },
+        { name: 'feed', goes_to: 'incident', action: 'Stop it.' },
+      ],
+    }),
     row('garbled', { alerts: 'job_failed' }),
     row('blank', { alerts: null }),
     row('elsewhere', { owning_repo: 'other' }),
@@ -76,6 +82,8 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('mixed'), [['mixed', 'person']]);
   assert.deepEqual(outcome('mixed', { alert_class: 'other' }), [['mixed', 'fix']]);
   assert.deepEqual(outcome('mixed', { alert_class: 'other', source: 'job_failed' }), [['mixed', 'person']]);
+  assert.deepEqual(outcome('both'), [['both', 'person']]);
+  assert.deepEqual(outcome('both', { alert_class: null, source: 'feed' }), [['both', 'incident']]);
   assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
   assert.deepEqual(outcome('blank'), [['blank', 'person']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);

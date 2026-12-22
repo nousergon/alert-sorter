@@ -72,7 +72,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       instance,
       ...(fault || !component
         ? { outcome: 'fix-alert' as const, reason: fault }
-        : place(component, [text(detail.alert_class), text(detail.source), ''], rules)),
+        : place(component, [text(detail.alert_class), text(detail.source)], rules)),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
       check: component?.check ?? '',
@@ -98,7 +98,9 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
 
 function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
-  const exception = names.flatMap((name) => component.exceptions.filter((entry) => entry.name === name))[0];
+  const exception = [...names.filter(Boolean), ''].flatMap((name) =>
+    component.exceptions.filter((entry) => entry.name === name),
+  )[0];
   if (exception)
     return {
       outcome: exception.outcome,
