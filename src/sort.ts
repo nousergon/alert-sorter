@@ -40,11 +40,14 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     const components = rowsOf(registry, runtime);
     const component = components.length === 1 ? components[0] : undefined;
     const condition = text(detail.alert_class) || text(detail.source);
-    // Without an identity, only the same message is the same alert.
+    // Without an identity, only the same message from the same unit is the same alert.
     const instance =
       text(detail.identity_key) ||
       text(detail.dedup_key) ||
-      `message:${createHash('sha256').update(text(detail.body)).digest('hex').slice(0, 16)}`;
+      `message:${createHash('sha256')
+        .update(runtime + text(detail.body))
+        .digest('hex')
+        .slice(0, 16)}`;
     const name = component?.id ?? (runtime || 'unknown sender');
     const key = JSON.stringify([name, condition, instance]);
     const firing = firings.get(key);
