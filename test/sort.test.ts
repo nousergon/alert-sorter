@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -150,6 +151,13 @@ test('a run fails without proof that the log was written, on an unknown componen
   await assert.rejects(run({ ...config, log: join(folder, 'nowhere') }, now), /no test alert/);
   await assert.rejects(run({ ...config, probe_origin: 'other' }, now), /no test alert/);
   await assert.rejects(run({ ...config, incident_components: ['draftr'] }, now), /draftr/);
+  writeFileSync(join(folder, 'config.json'), JSON.stringify(settings));
+  const command = (...end: string[]) =>
+    spawnSync(process.execPath, [join(import.meta.dirname, '../src/main.ts'), join(folder, 'config.json'), ...end])
+      .status;
+  assert.equal(command('2026-01-02T01:00:00Z'), 0); // the log's own time, not the clock's
+  assert.equal(command(), 1);
+  assert.equal(command('9999-01-01T00:00:00Z'), 1);
   assert.throws(() => parseConfig(JSON.stringify({ ...settings, alertmanger_url: 'x' })), /alertmanger_url/);
 
   let status = 200;
