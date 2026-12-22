@@ -78,7 +78,8 @@ export function readWindow(folder: string, from: number, to: number) {
   return { records, unreadable };
 }
 
-const lostRecord = (file: string): Json => ({
+/** Text that can't be read may be a lost alert. */
+export const lostRecord = (file: string): Json => ({
   source: 'unreadable record',
   identity_key: file,
   severity: 'error',

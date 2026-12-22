@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { readChecks } from '../src/checks.ts';
 import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
@@ -124,6 +125,52 @@ test('two alerts that a sender gave no identity are both kept, with their messag
     ['fix', 'morning job failed', 1],
     ['fix-alert', 'evening job failed', 2],
   ]);
+});
+
+test('a check that fails quietly or stops becomes an alert, and one that is off or accepted does not', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-checks-'));
+  const now = 100 * HOUR;
+  const write = (name: string, content: string) => {
+    mkdirSync(join(folder, name));
+    writeFileSync(join(folder, name, 'latest.json'), content);
+  };
+  const result = (check_id: string, hoursAgo: number, more: Json = {}) =>
+    write(
+      check_id,
+      JSON.stringify({
+        check_id,
+        status: 'ok',
+        ran_at: new Date(now - hoursAgo * HOUR).toISOString(),
+        cadence_minutes: 60,
+        ...more,
+      }),
+    );
+  write('other', '{"rows": 3}');
+  assert.throws(() => readChecks(folder, new Set(), now), /no check result/);
+  const findings = [{ key: 'disk', detail: 'full' }];
+  result('fine', 2);
+  result('failed', 1, { status: 'error', summary: '1 of 2 ok', findings });
+  result('warned', 1, { status: 'attention', component_id: 'failed' });
+  result('stopped', 3);
+  result('undated', 1, { ran_at: null, cadence_minutes: null });
+  result('accepted', 1, { status: 'attention', acknowledged_reason: 'known' });
+  result('off', 3, { status: 'error' });
+  result('stranger', 1, { status: 'broken' });
+  write('torn', '{"check_id":');
+  const registry = indexRegistry(['fine', 'failed', 'stopped', 'undated', 'accepted'].map((id) => row(id)));
+  const { firings } = sortAlerts(readChecks(folder, new Set(['off']), now), registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.instance, f.component, f.condition, f.severity, f.outcome]),
+    [
+      ['failed', 'failed', 'check_failed', 'error', 'fix'],
+      ['stopped', 'stopped', 'check_overdue', 'error', 'fix'],
+      ['stranger', 'component_id=stranger', 'check_failed', 'error', 'fix-alert'],
+      ['torn/latest.json', 'unknown sender', 'unreadable record', 'error', 'fix-alert'],
+      ['undated', 'undated', 'check_overdue', 'error', 'fix'],
+      ['warned', 'failed', 'check_failed', 'warning', 'fix'],
+    ],
+  );
+  assert.equal(firings[0]?.message, '1 of 2 ok\ndisk: full');
 });
 
 test('a run fails without proof that the log was written, on a refused send or a misspelled setting, and never reports ok', async (t) => {
