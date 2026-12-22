@@ -96,6 +96,10 @@ function originKeys(row: Json): Set<string> {
   return keys;
 }
 
+/** The rows of a runtime resource. A systemd instance without a row of its own has its template's. */
+export const rowsOf = (registry: Registry, key: string): readonly Component[] =>
+  registry.get(key) ?? registry.get(key.replace(/^(systemd_unit=[^@]+@).+(\.service)$/, '$1$2')) ?? [];
+
 /** The runtime resource that sent a record, as a registry key, or "" when it names none. */
 export function runtimeKey(detail: Json): string {
   const runtime = isObject(detail.runtime) ? detail.runtime : {};
