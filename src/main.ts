@@ -16,13 +16,15 @@ interface Config {
   probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
+  /** For each unit that watches others: the pattern whose first group is the failed unit's name in `identity_key`. */
+  watchers?: Record<string, string>;
   /** Left out: only the log is read. */
   checks?: string;
   /** Left out: report only. */
   alertmanager_url?: string;
 }
 
-const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
+const KINDS: Record<keyof Config, 'string' | 'number' | 'list' | 'patterns'> = {
   log: 'string',
   registry: 'string',
   report: 'string',
@@ -30,10 +32,19 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
   probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
+  watchers: 'patterns',
   checks: 'string',
   alertmanager_url: 'string',
 };
-const OPTIONAL = ['checks', 'alertmanager_url'];
+const OPTIONAL = ['watchers', 'checks', 'alertmanager_url'];
+
+function isPattern(value: unknown): boolean {
+  try {
+    return typeof value === 'string' && value !== '' && new RegExp(value) instanceof RegExp;
+  } catch {
+    return false;
+  }
+}
 
 export function parseConfig(source: string): Config {
   let value: unknown;
@@ -51,9 +62,11 @@ export function parseConfig(source: string): Config {
     const ok =
       kind === 'list'
         ? Array.isArray(field) && field.every((item) => typeof item === 'string')
-        : kind === 'number'
-          ? typeof field === 'number' && field > 0
-          : typeof field === 'string' && field !== '';
+        : kind === 'patterns'
+          ? isObject(field) && Object.values(field).every(isPattern)
+          : kind === 'number'
+            ? typeof field === 'number' && field > 0
+            : typeof field === 'string' && field !== '';
     if (!ok) throw new RunError(`configuration key ${key} must be a ${kind}`);
   }
   return value as unknown as Config;
@@ -72,6 +85,7 @@ export async function run(config: Config, now: number): Promise<Json> {
   const checks = config.checks ? readChecks(config.checks, switchedOff, now) : [];
   const { firings, informational } = sortAlerts([...records, ...checks], registry, {
     servedRepos: config.served_repos,
+    watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
   if (config.alertmanager_url) {
     const response = await fetch(new URL('/api/v2/alerts', config.alertmanager_url), {

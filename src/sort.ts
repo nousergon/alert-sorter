@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
-import { type AlertRecord, text } from './log.ts';
-import { type Component, type Registry, runtimeKey } from './registry.ts';
+import { type AlertRecord, type Json, text } from './log.ts';
+import { type Component, type Registry, rowsOf, runtimeKey } from './registry.ts';
 
 export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
 
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
+  /** For a unit that watches others: how to find the failed unit's name in an alert's identity. */
+  readonly watchers?: Readonly<Record<string, RegExp>>;
 }
 
 /** One firing of one condition: what Alertmanager calls an alert. */
@@ -34,8 +36,8 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
   const firings = new Map<string, Firing>();
   let informational = 0;
   for (const { at, detail } of records) {
-    const runtime = runtimeKey(detail);
-    const components = registry.get(runtime) ?? [];
+    const runtime = subjectKey(detail, registry, rules) || runtimeKey(detail);
+    const components = rowsOf(registry, runtime);
     const component = components.length === 1 ? components[0] : undefined;
     const condition = text(detail.alert_class) || text(detail.source);
     // Without an identity, only the same message is the same alert.
@@ -85,6 +87,14 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     });
   }
   return { firings: [...firings.values()], informational };
+}
+
+/** The unit that a watcher's alert is about, as a registry key, or "" when it has no row of its own. */
+function subjectKey(detail: Json, registry: Registry, rules: Rules): string {
+  const pattern = rules.watchers?.[runtimeKey(detail).replace(/^.*?=/, '')];
+  const unit = pattern?.exec(text(detail.identity_key))?.[1];
+  const key = `systemd_unit=${unit?.replace(/\.timer$/, '.service')}`;
+  return rowsOf(registry, key).length === 1 ? key : '';
 }
 
 /** What is wrong with the alert itself, or ''. */
