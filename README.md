@@ -26,6 +26,7 @@ The second argument is the time just before the log was copied. The window of `q
 {
   "log": "/var/lib/alert-sorter/log",
   "registry": "/var/lib/alert-sorter/registry",
+  "checks": "/var/lib/alert-sorter/checks",
   "report": "/var/lib/alert-sorter/report.json",
   "quiet_hours": 24,
   "probe_origin": "alert-probe",
@@ -36,6 +37,7 @@ The second argument is the time just before the log was copied. The window of `q
 
 - `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `origin`, `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
 - `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`. Its optional `alerts` list names the alerts that are not repaired automatically: `name` (the alert's `alert_class`, or else its `source`; left out, all others; a name that no alert has does nothing), `goes_to` (`incident` or `person`) and `action`, the first step.
+- `checks`, optional: a folder with the newest result of each check at `<check>/latest.json`, for checks that send no alert of their own. The run reads `check_id`, `component_id` (left out, the `check_id`), `status` (`ok`, `attention` or `error`), `ran_at`, `cadence_minutes`, `summary`, `findings` and `acknowledged_reason`. A bad result becomes the alert `check_failed`. A result older than two cadences becomes `check_overdue`, because a check that stopped can't say so; without a `cadence_minutes` it is never overdue. A bad result with an `acknowledged_reason` counts as information. An unreadable result is a `fix-alert`, and a folder without any check result fails the run. A component whose row is `retired` or `disabled` is left out.
 - `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report. It quotes alert text, so keep it private.
 - `probe_origin`: the `origin` of your regular test alerts. They prove that the log is written and was copied whole.
 - `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.

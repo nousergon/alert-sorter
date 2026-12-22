@@ -20,18 +20,19 @@ export interface Exception {
   readonly action: string;
 }
 
-/** Registry rows, found by the runtime resource that each row says it runs as. */
+/** Registry rows, found by name and by the runtime resource that each row says it runs as. */
 export type Registry = ReadonlyMap<string, readonly Component[]>;
 
-const RUNTIME_FIELDS = ['lambda_function_name', 'github_workflow_ref', 'launchd_label', 'systemd_unit'];
+const RUNTIME_FIELDS = ['lambda_function_name', 'github_workflow_ref', 'launchd_label', 'systemd_unit', 'component_id'];
 
-export function readRegistry(folder: string): Registry {
+export function readRegistry(folder: string): { registry: Registry; switchedOff: ReadonlySet<string> } {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => readRow(folder, name))
     .filter((row) => text(row.component_id) !== ''); // other files can share the folder
   if (rows.length === 0) throw new RunError('the registry has no rows');
-  return indexRegistry(rows);
+  const off = rows.filter(({ lifecycle }) => lifecycle === 'retired' || lifecycle === 'disabled');
+  return { registry: indexRegistry(rows), switchedOff: new Set(off.flatMap(names)) };
 }
 
 function readRow(folder: string, name: string): Json {
@@ -77,9 +78,12 @@ function readException(entry: unknown): Exception {
   return { name: text(name), outcome: goes_to === 'incident' ? 'incident' : 'person', action: text(action) };
 }
 
+const names = (row: Json): string[] =>
+  [row.component_id, ...(Array.isArray(row.alias_ids) ? row.alias_ids : [])].map(String);
+
 function originKeys(row: Json): Set<string> {
   const origin = (text(row.origin).split('#')[0] ?? '').trim();
-  const keys = new Set<string>();
+  const keys = new Set(names(row).map((name) => `component_id=${name}`));
   const unit = /^systemd:(.+)\.(?:service|timer)$/.exec(origin)?.[1];
   const agent = /\/Library\/LaunchAgents\/([^/]+)\.plist$/.exec(origin)?.[1];
   if (unit) keys.add(`systemd_unit=${unit}.service`);
@@ -87,8 +91,7 @@ function originKeys(row: Json): Set<string> {
   else if (origin.startsWith('aws:lambda:')) keys.add(`lambda_function_name=${origin.slice('aws:lambda:'.length)}`);
   else if (origin.includes('/.github/workflows/')) keys.add(`github_workflow_ref=${origin}`);
   if (origin.includes('lambda') || row.substrate === 'lambda') {
-    const aliases = Array.isArray(row.alias_ids) ? row.alias_ids : [];
-    for (const name of [row.component_id, ...aliases]) keys.add(`lambda_function_name=${String(name)}`);
+    for (const name of names(row)) keys.add(`lambda_function_name=${name}`);
   }
   return keys;
 }

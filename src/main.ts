@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readChecks } from './checks.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { readRegistry } from './registry.ts';
 import { sortAlerts, summarize, toAlertmanager } from './sort.ts';
@@ -15,6 +16,8 @@ interface Config {
   probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
+  /** Left out: only the log is read. */
+  checks?: string;
   /** Left out: report only. */
   alertmanager_url?: string;
 }
@@ -27,8 +30,10 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list'> = {
   probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
+  checks: 'string',
   alertmanager_url: 'string',
 };
+const OPTIONAL = ['checks', 'alertmanager_url'];
 
 export function parseConfig(source: string): Config {
   let value: unknown;
@@ -42,7 +47,7 @@ export function parseConfig(source: string): Config {
     if (!Object.hasOwn(KINDS, key)) throw new RunError(`unknown configuration key ${key}`);
   for (const [key, kind] of Object.entries(KINDS)) {
     const field = value[key];
-    if (field === undefined && key === 'alertmanager_url') continue;
+    if (field === undefined && OPTIONAL.includes(key)) continue;
     const ok =
       kind === 'list'
         ? Array.isArray(field) && field.every((item) => typeof item === 'string')
@@ -63,8 +68,9 @@ export async function run(config: Config, now: number): Promise<Json> {
   const times = [now - quiet, ...probes, now];
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
-  const registry = readRegistry(config.registry);
-  const { firings, informational } = sortAlerts(records, registry, {
+  const { registry, switchedOff } = readRegistry(config.registry);
+  const checks = config.checks ? readChecks(config.checks, switchedOff, now) : [];
+  const { firings, informational } = sortAlerts([...records, ...checks], registry, {
     servedRepos: config.served_repos,
   });
   if (config.alertmanager_url) {
@@ -85,6 +91,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     sent: config.alertmanager_url !== undefined,
     records: records.length,
     unreadable,
+    checks: checks.length,
     informational,
     alerts: firings.length,
     open: firings.filter((f) => f.clearedAt === undefined).length,
