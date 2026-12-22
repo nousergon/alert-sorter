@@ -7,8 +7,6 @@ export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
-  /** Components that must never repair themselves. */
-  readonly incidentComponents: readonly string[];
 }
 
 /** One firing of one condition: what Alertmanager calls an alert. */
@@ -72,7 +70,9 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       component: name,
       condition: condition || 'unnamed',
       instance,
-      ...(fault || !component ? { outcome: 'fix-alert' as const, reason: fault } : place(component, rules)),
+      ...(fault || !component
+        ? { outcome: 'fix-alert' as const, reason: fault }
+        : place(component, [text(detail.alert_class), text(detail.source)], rules)),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
       check: component?.check ?? '',
@@ -96,9 +96,16 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
   return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
-function place(component: Component, rules: Rules): { outcome: Outcome; reason: string } {
-  if (rules.incidentComponents.includes(component.id))
-    return { outcome: 'incident', reason: 'this component must not repair itself' };
+function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
+  // The closest name wins: the class, then the source, then the exception for all other alerts.
+  const exception = [...names.filter(Boolean), ''].flatMap((name) =>
+    component.exceptions.filter((entry) => entry.name === name),
+  )[0];
+  if (exception)
+    return {
+      outcome: exception.outcome,
+      reason: `its registry row says: ${exception.action || 'no first step given'}`,
+    };
   if (!rules.servedRepos.includes(component.repo))
     return {
       outcome: 'person',

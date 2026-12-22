@@ -8,6 +8,16 @@ export interface Component {
   readonly repo: string;
   readonly sourcePaths: readonly string[];
   readonly check: string;
+  readonly exceptions: readonly Exception[];
+}
+
+/** An alert that is not repaired automatically. */
+export interface Exception {
+  /** The alert's condition, or "" for every alert that no other exception names. */
+  readonly name: string;
+  readonly outcome: 'incident' | 'person';
+  /** The first step for whoever gets it. */
+  readonly action: string;
 }
 
 /** Registry rows, found by the runtime resource that each row says it runs as. */
@@ -45,6 +55,7 @@ export function indexRegistry(rows: readonly Json[]): Registry {
       repo: text(row.owning_repo),
       sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
       check: text(row.check).trim(),
+      exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).map(readException),
     };
     const entry = { component, parent: text(row.parent_component) };
     for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
@@ -58,6 +69,12 @@ export function indexRegistry(rows: readonly Json[]): Registry {
         .map(({ component }) => component),
     ]),
   );
+}
+
+/** An entry that can't be read still keeps the component's alerts from repair. */
+function readException(entry: unknown): Exception {
+  const { name, goes_to, action } = isObject(entry) ? entry : {};
+  return { name: text(name), outcome: goes_to === 'incident' ? 'incident' : 'person', action: text(action) };
 }
 
 function originKeys(row: Json): Set<string> {
