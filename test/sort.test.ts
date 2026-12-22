@@ -75,6 +75,7 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('drafter'), [['drafter', 'incident']]);
   assert.deepEqual(outcome('mixed'), [['mixed', 'person']]);
   assert.deepEqual(outcome('mixed', { alert_class: 'other' }), [['mixed', 'fix']]);
+  assert.deepEqual(outcome('mixed', { alert_class: 'other', source: 'job_failed' }), [['mixed', 'person']]);
   assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
   assert.deepEqual(outcome('blank'), [['blank', 'person']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
