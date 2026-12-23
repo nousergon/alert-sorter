@@ -173,11 +173,12 @@ function tracker() {
     more: Partial<IssueConfig> = {},
     registry = indexRegistry(['good', 'bad', 'ugly'].map((id) => row(id))),
     settled: string[] = [],
+    sorting: Parameters<typeof sortAlerts>[2] = rules,
   ) => {
     at = hour * HOUR;
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
-    const { firings } = sortAlerts(window, registry, rules);
+    const { firings } = sortAlerts(window, registry, sorting);
     const steps = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
@@ -227,6 +228,41 @@ test('a check result that went missing never closes the issue that it raised', a
   assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
   assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
   assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
+});
+
+test('a failing timer and its own failing check make one issue', async () => {
+  const { issues, visit } = tracker();
+  const watched = { ...rules, watchers: { 'box.service': /^timer job failing: (\S+)/ } };
+  const registry = indexRegistry([row('box'), row('job'), row('lone')]);
+  const timer = (hour: number, name: string) =>
+    fired(hour * HOUR, 'box', {
+      alert_class: 'box_health',
+      identity_key: name,
+      body: `timer job failing: ${name}.timer`,
+    });
+  const check = fired(1 * HOUR, 'job', { alert_class: 'check_failed', identity_key: 'job-check' });
+  const log = [timer(1, 'job'), check, timer(1, 'lone')];
+  assert.deepEqual(await visit(2, log, {}, registry, [], watched), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
+  assert.deepEqual(
+    issues.map((issue) => issue.title),
+    ['Alert: job: check_failed', 'Alert: lone: box_health'],
+  );
+  const [item] = summarize(sortAlerts(log, registry, watched).firings);
+  assert.deepEqual(
+    item?.alerts.map((a) => [a.instance, a.folded_from]),
+    [
+      ['job', 'box_health'],
+      ['job-check', undefined],
+    ],
+  );
+  // The folded timer is no check: the check's good result alone closes the issue.
+  assert.deepEqual(await visit(26, [], {}, registry, ['job-check'], watched), [
+    ['closed', 1],
+    ['closed', 2],
+  ]);
 });
 
 test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
