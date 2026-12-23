@@ -11,7 +11,7 @@ export interface Rules {
   readonly watchers?: Readonly<Record<string, RegExp>>;
 }
 
-/** One firing of one condition: what Alertmanager calls an alert. */
+/** One firing of one condition. */
 export interface Firing {
   readonly component: string;
   readonly condition: string;
@@ -27,9 +27,11 @@ export interface Firing {
   lastAt: number;
   count: number;
   clearedAt: number | undefined;
+  /** It came back after it was cleared. */
+  flapped: boolean;
 }
 
-const SEVERITIES = ['warning', 'error', 'critical'];
+export const SEVERITIES = ['warning', 'error', 'critical'];
 
 /** Put every firing in one place by fixed rules. Records come oldest first. */
 export function sortAlerts(records: readonly AlertRecord[], registry: Registry, rules: Rules) {
@@ -66,6 +68,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       if (fault) Object.assign(firing, { outcome: 'fix-alert', reason: fault });
       firing.lastAt = at;
       firing.count++;
+      firing.flapped ||= firing.clearedAt !== undefined;
       firing.clearedAt = undefined;
       firing.message = text(detail.body);
       if (SEVERITIES.indexOf(severity) > SEVERITIES.indexOf(firing.severity)) firing.severity = severity;
@@ -87,6 +90,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       lastAt: at,
       count: 1,
       clearedAt: undefined,
+      flapped: false,
     });
   }
   return { firings: [...firings.values()], informational };
@@ -129,30 +133,6 @@ function place(component: Component, names: readonly string[], rules: Rules): { 
   return missing.length
     ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}` }
     : { outcome: 'fix', reason: 'served repository with source_paths and check' };
-}
-
-/** Alertmanager holds no alerts across a restart, so every run sends the whole window again. */
-export function toAlertmanager(firings: readonly Firing[], quietMs: number) {
-  const iso = (at: number) => new Date(at).toISOString();
-  return firings.map((f) => ({
-    labels: {
-      alertname: f.condition,
-      component: f.component,
-      instance: f.instance,
-      outcome: f.outcome,
-      repo: f.repo,
-    },
-    annotations: {
-      severity: f.severity || 'unknown', // as a label, a rise would make a second alert
-      summary: f.message.split('\n')[0] ?? '',
-      message: f.message,
-      reason: f.reason,
-      source_paths: f.sourcePaths.join('\n'),
-      check: f.check,
-    },
-    startsAt: iso(f.firstAt),
-    endsAt: iso(f.clearedAt ?? f.lastAt + quietMs),
-  }));
 }
 
 /** The report: one row per component, condition and outcome, with every alert in it. */
