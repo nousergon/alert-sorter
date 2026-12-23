@@ -119,8 +119,10 @@ export async function fileIssues(
     const [first] = group;
     if (!first) continue;
     const { component, condition } = first;
-    const last = new Date(Math.max(...group.map((f) => f.lastAt))).toISOString();
     const issue = known.get(keyOf(first));
+    // An older result of a second check must not move the time back: the issue would look quiet too early.
+    const seen = issue?.open ? Date.parse(issue.state.last) : 0;
+    const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
     const before = issue?.open ? (issue.state.checks ?? []) : [];
     const checks = CHECK_CONDITIONS.includes(condition)
       ? [...new Set([...before, ...group.map((f) => f.instance)])]

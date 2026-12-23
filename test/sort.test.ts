@@ -222,7 +222,8 @@ test('a check result that went missing never closes the issue that it raised', a
     fired(at * HOUR, 'good', { alert_class: 'check_failed', identity_key: check });
   const settle = (hour: number, ...settled: string[]) => visit(hour, [], {}, undefined, settled);
   assert.deepEqual(await visit(2, [failed(1, 'disk')]), [['filed', 1]]);
-  assert.deepEqual(await visit(3, [failed(1, 'disk'), failed(0.5, 'memory')]), [['updated', 1]]); // an older second failure
+  assert.deepEqual(await visit(3, [failed(0.5, 'memory')]), [['updated', 1]]); // an older second failure
+  assert.deepEqual(await settle(24.7, 'disk', 'memory'), []); // quiet counts from the newest one
   assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
   assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
   assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
