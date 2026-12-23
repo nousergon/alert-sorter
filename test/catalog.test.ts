@@ -5,7 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readAlarms } from '../src/alarms.ts';
-import { eventRows, faultRows, tagged, undelivered, writeCatalog } from '../src/catalog.ts';
+import {
+  type EventRow,
+  eventRows,
+  type FaultRow,
+  faultRows,
+  tagged,
+  undelivered,
+  writeCatalog,
+} from '../src/catalog.ts';
 import { readCrucible } from '../src/crucible.ts';
 import { readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
@@ -70,7 +78,7 @@ test("a cloud alarm reaches its component's fault, its clear ends it, one still 
   );
   const events = eventRows(observed);
   assert.deepEqual(
-    events.map((e) => [e.source_id, e.seen_at, e.channels]),
+    events.map((e) => [e.source_id, e.seen_at, e.sent_to]),
     [
       [`deploy-missing@${iso(NOW - 5 * HOUR)}`, iso(NOW - 5 * HOUR), { sns: true }],
       [`deploy-missing@${iso(NOW - 2 * HOUR)}`, iso(NOW - 2 * HOUR), { sns: null }],
@@ -113,7 +121,7 @@ test('a Crucible record last seen before the window is quiet, a deliberate exerc
     [['evaluator', 'crucible failure', 'open.json']],
   );
   assert.deepEqual(
-    eventRows(observed).map((e) => [e.source_id, e.condition, e.channels]),
+    eventRows(observed).map((e) => [e.source_id, e.fault, e.sent_to]),
     [
       ['drill.json', null, { pages: true }],
       ['open.json', 'crucible failure', { pages: true }],
@@ -148,11 +156,12 @@ test('a record read twice is stored once, even without an id, and keeps the chan
     seen_at: iso(NOW - HOUR),
     component: 'job',
     condition: 'job_failed',
-    state: null,
     severity: 'error',
     text: 'failed',
+    run_id: null,
     link: null,
-    channels: { telegram: true, sns: null },
+    sent_to: { telegram: true, sns: null },
+    fault: 'job_failed',
   });
   assert.match(events[1]?.source_id ?? '', /^[0-9a-f]{32}$/);
 });
@@ -183,7 +192,7 @@ test('an open fault with no live destination is counted as undelivered, and a dr
   const issue = new Map([[JSON.stringify(['fixable', 'job_failed']), 'https://example.org/issues/1']]);
   const faults = faultRows(firings, observed, issue, FROM);
   assert.deepEqual(
-    faults.map((f) => [f.component, f.outcome, f.sent_to, f.wait_until]),
+    faults.map((f) => [f.component, f.treatment, f.work_link, f.wait_until]),
     [
       ['fixable', 'fix', 'https://example.org/issues/1', null],
       ['asks', 'person', null, null],
@@ -197,9 +206,8 @@ test('an open fault with no live destination is counted as undelivered, and a dr
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.
 const dsn = process.env.ALERT_SORTER_TEST_DSN;
-test('loading a run twice changes nothing, a fault gone quiet is closed, and an event past 90 days is not kept', {
-  skip: !dsn && !process.env.CI && 'set ALERT_SORTER_TEST_DSN to a scratch PostgreSQL',
-}, () => {
+const needsDatabase = { skip: !dsn && !process.env.CI && 'set ALERT_SORTER_TEST_DSN to a scratch PostgreSQL' };
+function database() {
   assert.ok(dsn, 'CI must give ALERT_SORTER_TEST_DSN');
   const psql = (cwd: string, ...args: string[]) => {
     const result = spawnSync('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', dsn, ...args], { cwd, encoding: 'utf8' });
@@ -208,57 +216,104 @@ test('loading a run twice changes nothing, a fault gone quiet is closed, and an 
   };
   psql(tmpdir(), '-c', 'DROP SCHEMA IF EXISTS alerts CASCADE');
   const sql = join(import.meta.dirname, '..', 'sql', 'catalog.sql');
-  const load = (run: string, events: ReturnType<typeof eventRows>, faults: ReturnType<typeof faultRows>) => {
-    const dir = folder();
-    writeCatalog(dir, events, faults);
-    return psql(dir, '-v', `run=${run}`, '-f', sql);
+  return {
+    load: (run: string, events: EventRow[], faults: FaultRow[]) => {
+      const dir = folder();
+      writeCatalog(dir, events, faults);
+      return psql(dir, '-v', `run=${run}`, '-f', sql);
+    },
+    query: (statement: string) => psql(tmpdir(), '-At', '-c', statement),
   };
-  const fault = (condition: string, at: number) => ({
-    component: 'job',
-    condition,
-    first_seen: iso(at),
-    last_seen: iso(at),
-    state: 'open' as const,
-    outcome: 'person' as const,
-    sent_to: null,
-    wait_until: null,
-    closed_at: null,
-    close_reason: null,
-    window_start: iso(at - 24 * HOUR),
-  });
-  const event = (id: string, condition: string | null, at: number) => ({
-    source: 'alert log',
-    source_id: id,
-    seen_at: iso(at),
-    component: 'job',
-    condition,
-    state: null,
-    severity: 'error',
-    text: 'it said "no"\\ \u0001 and\nthen',
-    link: null,
-    channels: { telegram: true },
-  });
-  const now = Date.now();
-  const first = [event('a', 'job_failed', now - 2 * HOUR), event('old', 'job_failed', now - 91 * 24 * HOUR)];
-  const out = load('run-1', [...first, event('info', null, now - HOUR)], [fault('job_failed', now - 2 * HOUR)]);
-  assert.match(out, /"events_new" : 2/);
-  assert.match(load('run-1', first, [fault('job_failed', now - 2 * HOUR)]), /already loaded/);
-  load('run-2', first, [fault('job_failed', now - 2 * HOUR)]);
-  assert.equal(
-    psql(
-      tmpdir(),
-      '-At',
-      '-c',
-      "SELECT state, event_count, (SELECT count(*) FROM alerts.event), (SELECT text FROM alerts.event WHERE source_id = 'a') FROM alerts.fault",
-    ),
-    'open|1|2|it said "no"\\ \u0001 and\nthen',
-  );
-  load('run-3', [event('b', 'disk', now)], [fault('disk', now + 25 * HOUR)]);
-  assert.equal(
-    psql(tmpdir(), '-At', '-c', 'SELECT condition, state, close_reason FROM alerts.fault ORDER BY 1'),
-    'disk|open|\njob_failed|closed|quiet',
-  );
+}
+/** A fault as a run sees it: its records from `from` to `to`, in a window that starts `window` before the run. */
+const fault = (condition: string, from: number, to = from, more: Partial<FaultRow> = {}): FaultRow => ({
+  component: 'job',
+  condition,
+  opened_at: iso(from),
+  last_seen_at: iso(to),
+  state: 'open',
+  treatment: 'person',
+  work_link: null,
+  wait_until: null,
+  closed_at: null,
+  close_reason: null,
+  window_start: iso(to - 2 * HOUR),
+  ...more,
 });
+const event = (id: string, condition: string | null, at: number): EventRow => ({
+  source: 'alert log',
+  source_id: id,
+  seen_at: iso(at),
+  component: 'job',
+  condition: condition ?? 'trade',
+  severity: condition ? 'error' : 'info',
+  text: 'it said "no"\\ \u0001 and\nthen',
+  run_id: null,
+  link: null,
+  sent_to: { telegram: true },
+  fault: condition,
+});
+
+test(
+  'loading a run twice changes nothing, a fault gone quiet is closed, and an event past 90 days is not kept',
+  needsDatabase,
+  () => {
+    const { load, query } = database();
+    const now = Date.now();
+    const first = [event('a', 'job_failed', now - 2 * HOUR), event('old', 'job_failed', now - 91 * 24 * HOUR)];
+    const out = load('run-1', [...first, event('info', null, now - HOUR)], [fault('job_failed', now - 2 * HOUR)]);
+    assert.match(out, /"events_new" : 2/);
+    assert.match(load('run-1', first, [fault('job_failed', now - 2 * HOUR)]), /already loaded/);
+    load('run-2', first, [fault('job_failed', now - 2 * HOUR)]);
+    assert.equal(
+      query(
+        "SELECT state, event_count, (SELECT count(*) FROM alerts.event), (SELECT text FROM alerts.event WHERE source_id = 'a') FROM alerts.fault",
+      ),
+      'open|1|2|it said "no"\\ \u0001 and\nthen',
+    );
+    assert.equal(query("SELECT fault_id IS NULL FROM alerts.event WHERE source_id = 'info'"), 't');
+    load('run-3', [event('b', 'disk', now)], [fault('disk', now, now, { window_start: iso(now - HOUR) })]);
+    assert.equal(
+      query('SELECT condition, state, close_reason FROM alerts.fault ORDER BY 1'),
+      'disk|open|\njob_failed|closed|quiet',
+    );
+  },
+);
+
+test(
+  'a fault that closes and comes back is a new episode, and its events stay with their own episode',
+  needsDatabase,
+  () => {
+    const { load, query } = database();
+    const t = Date.now() - 20 * HOUR;
+    // Episode 1: fires, then is cleared. A later copy of the same window opens nothing.
+    load('r1', [event('e1', 'job_failed', t)], [fault('job_failed', t)]);
+    const cleared = { state: 'closed' as const, closed_at: iso(t + HOUR), close_reason: 'cleared' };
+    load('r2', [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
+    load('r3', [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
+    // Episode 2: fires again after its clear, in the same window; the sorter sees one firing from the first record.
+    load(
+      'r4',
+      [event('e1', 'job_failed', t), event('e2', 'job_failed', t + 2 * HOUR)],
+      [fault('job_failed', t, t + 2 * HOUR)],
+    );
+    // Episode 2 goes quiet; episode 3 starts with a record in a later window.
+    load('r5', [], [fault('other', t + 6 * HOUR, t + 6 * HOUR, { window_start: iso(t + 5 * HOUR) })]);
+    load('r6', [event('e3', 'job_failed', t + 7 * HOUR)], [fault('job_failed', t + 7 * HOUR)]);
+    assert.equal(
+      query(
+        "SELECT state, coalesce(close_reason, ''), event_count FROM alerts.fault WHERE condition = 'job_failed' ORDER BY fault_id",
+      ),
+      'closed|cleared|1\nclosed|quiet|1\nopen||1',
+    );
+    assert.equal(
+      query(
+        "SELECT string_agg(e.source_id, ',' ORDER BY e.source_id) FROM alerts.event e JOIN alerts.fault f USING (fault_id) WHERE f.condition = 'job_failed' GROUP BY f.fault_id ORDER BY f.fault_id",
+      ),
+      'e1\ne2\ne3',
+    );
+  },
+);
 
 test('the catalog rows name only columns of their tables', () => {
   const sql = readFileSync(join(import.meta.dirname, '..', 'sql', 'catalog.sql'), 'utf8');
@@ -283,7 +338,7 @@ test('the catalog rows name only columns of their tables', () => {
   const [fault] = faultRows(firings, observed, new Map(), FROM);
   assert.deepEqual(
     Object.keys(event ?? {}).filter((key) => !columns('event').includes(key)),
-    [],
+    ['fault'],
   );
   assert.deepEqual(
     Object.keys(fault ?? {}).filter((key) => !columns('fault').includes(key)),
@@ -328,14 +383,14 @@ test('a run writes the catalog of every source it read and says how much is unde
       .split('\n')
       .map((text) => JSON.parse(text));
   assert.deepEqual(
-    rows('events.ndjson').map((e) => [e.source_id, e.condition]),
+    rows('events.ndjson').map((e) => [e.source_id, e.fault]),
     [
       ['p', null],
       ['f', 'job_failed'],
     ],
   );
   assert.deepEqual(
-    rows('faults.ndjson').map((f) => [f.component, f.outcome, f.state]),
+    rows('faults.ndjson').map((f) => [f.component, f.treatment, f.state]),
     [['job', 'person', 'open']],
   );
   writeFileSync(join(dir, 'blocked'), '');

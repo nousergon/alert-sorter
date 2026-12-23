@@ -41,5 +41,7 @@ function alertOf(row: Json): Json {
     severity_raw: text(row.condition),
     body: text(row.rendered) || `${text(row.condition)}: ${jobs.join(', ')}`,
     channels: destination && typeof row.sent === 'boolean' ? { [destination]: row.sent } : null,
+    // A page for one failed run names it, so the event links to that run's own record.
+    ...(members.length === 1 && text(members[0]?.run_id) && { run_id: text(members[0]?.run_id) }),
   };
 }

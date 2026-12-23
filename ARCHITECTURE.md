@@ -11,7 +11,7 @@ One row per module. A new module adds its row.
 | `src/registry.ts`  | Which component sent a record                                                                   |
 | `src/alarms.ts`    | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
 | `src/crucible.ts`  | Turning each Crucible alert record seen in the window into an alert record                      |
-| `src/catalog.ts`   | The catalog rows a run writes, events and faults, and how many open faults reach no one         |
+| `src/catalog.ts`   | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `sql/catalog.sql`  | The catalog's two tables in PostgreSQL, and loading one run's rows into them with `psql`        |
 | `src/sort.ts`      | The rules that give each alert one outcome, and what the report gets                            |
 | `src/issues.ts`    | One GitHub issue for each component and condition whose fix can be drafted                      |
@@ -21,7 +21,7 @@ One row per module. A new module adds its row.
 - The caller copies the alert log, the check results, the incident list, Crucible's alert records and the registry to local folders, for example with `aws s3 sync`, and writes the cloud alarms to a file with the `aws` command. So this program needs no cloud library and no cloud credentials.
 - The caller loads the catalog rows into PostgreSQL with `psql` and `sql/catalog.sql`, under its own credential. So this program needs no database library and never holds that credential.
 
-It keeps no state of its own: an issue's hidden comment holds which alert it is for and when that last fired. The catalog's fault table records each fault's state too, but the run does not read it back yet.
+It keeps no state of its own: an issue's hidden comment holds which alert it is for and when that last fired. The catalog's fault table records each fault's episodes too, but the run does not read them back yet.
 
 ## Why it files the issues itself
 

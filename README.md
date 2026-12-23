@@ -106,20 +106,22 @@ Three more sources, each optional, and the catalog that a run can write:
 - `crucible`: a folder of Crucible alert records, one JSON file per incident in any subfolder. A record last observed in the window is the alert `crucible <condition>` of its failed job, or of `crucible alerts` when the page names several. A deliberate exercise (`synthetic`) is information. A folder without a record fails the run.
 - `catalog`: a folder that gets `events.ndjson` and `faults.ndjson`, one JSON row a line, for `sql/catalog.sql`.
 
-| Table          | Key                      | One row for                                                                                                                                                                            |
-| -------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `alerts.event` | `source`, `source_id`    | Each record read. Its `component` and `condition` name its fault, and `condition` is null for information. `channels` is what the sender says it reached, such as `{"telegram": true}` |
-| `alerts.fault` | `component`, `condition` | Each fault: its outcome, whether it is open, and `sent_to`, the issue or incident page it went to                                                                                      |
+| Table          | Key                                                              | One row for                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts.fault` | `fault_id`; at most one open row per `component` and `condition` | One episode of a fault: its `treatment` (the sorter's outcome), `state`, `opened_at`, `last_seen_at`, `event_count`, `wait_until`, `work_link` (the issue of a `fix`, the page of an `incident`), `closed_at` and `close_reason`. A fault that comes back after it closed is a new episode. `cause_id`, `rule`, `noisy_since` and `alert_issue` are for rules not built yet, and stay empty |
+| `alerts.event` | `source`, `source_id`                                            | Each record read: `seen_at`, `component`, `condition`, `severity`, `text`, `run_id`, `link`, `sent_to` (what the sender says it reached, such as `{"telegram": true}`) and `fault_id`, its episode, empty for information                                                                                                                                                                   |
+
+The run writes each fault as it sees it, and each event with the condition of its fault (`fault`, null for information). The loader gives them their episodes: an event belongs to its fault's episode that had opened by its time.
 
 `source_id` is the bus event's id in the alert log (or a digest of the record without one), `<condition>:<check>@<time>` for a check result, `<incident>:<state>` for an incident, `<alarm>@<time of the change>` for an alarm, and the `alert_id` for a Crucible record. Reading a record twice stores it once.
 
-Load one run's rows from the folder that holds them. A run already loaded is skipped; events older than 90 days are deleted; an open fault last seen before the run's window, and absent from it, is closed as `quiet`:
+Load one run's rows from the folder that holds them. A run already loaded is skipped; events older than 90 days are deleted; an open episode last seen before the run's window is closed as `quiet`, unless the run still sees the fault from before its window; a record after a close opens a new episode:
 
 ```
 psql -X -v ON_ERROR_STOP=1 -v run=2026-01-02T01:00:00Z -f sql/catalog.sql
 ```
 
-The run's line gives `undelivered`: open faults whose outcome reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the outcome is `person` or `fix-alert`, which have no destination yet. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
+The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person` or `fix-alert`, which have no destination yet. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
 
 ## Work on it
 

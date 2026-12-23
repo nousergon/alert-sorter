@@ -3,31 +3,35 @@ import { join } from 'node:path';
 import { type AlertRecord, isObject, type Json, text } from './log.ts';
 import type { Firing, Observed, Outcome } from './sort.ts';
 
-/** One row of `alerts.event` (sql/catalog.sql). */
+/** One row of `alerts.event` (sql/catalog.sql), without `fault_id`: the loader finds the episode. */
 export interface EventRow {
   source: string;
   source_id: string;
   seen_at: string;
   component: string;
-  /** With `component`, the fault it belongs to; null for information only, or a clear of nothing open. */
-  condition: string | null;
-  state: string | null;
+  /** The sender's own condition, also for information. */
+  condition: string;
   severity: string;
   text: string;
+  /** The sender's run, when the record names one. */
+  run_id: string | null;
   link: string | null;
   /** The sender's delivery outcome per channel, as it gave it, such as `{"telegram": true, "sns": true}`. */
-  channels: Json | null;
+  sent_to: Json | null;
+  /** Not a column: the condition of the fault it belongs to, or null for information. A folded alert names its owner's. */
+  fault: string | null;
 }
 
-/** One row of `alerts.fault`, as this run sees it. The loader counts the events itself. */
+/** What this run knows of one fault's episode. The loader gives it its `fault_id` and counts its events. */
 export interface FaultRow {
   component: string;
   condition: string;
-  first_seen: string;
-  last_seen: string;
+  opened_at: string;
+  last_seen_at: string;
   state: 'open' | 'closed';
-  outcome: Outcome;
-  sent_to: string | null;
+  treatment: Outcome;
+  /** Where its work is: the issue of a `fix`, the page of an `incident`. */
+  work_link: string | null;
   wait_until: string | null;
   closed_at: string | null;
   close_reason: string | null;
@@ -59,7 +63,7 @@ export const tagged = (source: string, records: readonly AlertRecord[]): AlertRe
 /** Every record read, once each. */
 export function eventRows(observed: readonly Observed[]): EventRow[] {
   const rows = new Map<string, EventRow>();
-  for (const { record, component, severity, firing } of observed) {
+  for (const { record, component, condition, severity, firing } of observed) {
     const { seen, detail } = record;
     if (!seen) continue;
     const key = JSON.stringify([seen.source, seen.id]);
@@ -69,12 +73,13 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
       source_id: seen.id,
       seen_at: iso(seen.at ?? record.at),
       component: firing?.component ?? component,
-      condition: firing?.condition ?? null,
-      state: text(detail.state) || null,
+      condition,
       severity: severity || 'unknown',
       text: text(detail.body),
+      run_id: text(detail.run_id) || null,
       link: seen.link ?? null,
-      channels: isObject(detail.channels) ? detail.channels : null,
+      sent_to: isObject(detail.channels) ? detail.channels : null,
+      fault: firing?.condition ?? null,
     });
   }
   return [...rows.values()];
@@ -82,7 +87,7 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
 
 /**
  * One row per component and condition. `links` holds the open issue of each fault that has one. A fault goes
- * where its outcome says: an issue, the incident's own page, or a wait with a date; `person` and `fix-alert`
+ * where its treatment says: an issue, the incident's own page, or a wait with a date; `person` and `fix-alert`
  * have no destination yet.
  */
 export function faultRows(
@@ -92,8 +97,15 @@ export function faultRows(
   windowStart: number,
 ): FaultRow[] {
   const incidentLinks = new Map<string, string>();
-  for (const { record, firing } of observed)
-    if (firing && record.seen?.link) incidentLinks.set(faultKey(firing), record.seen.link);
+  // An episode opens with its oldest record: an alarm still firing was seen at its change, before the window.
+  const oldest = new Map<string, number>();
+  for (const { record, firing } of observed) {
+    if (!firing) continue;
+    const key = faultKey(firing);
+    if (record.seen?.link) incidentLinks.set(key, record.seen.link);
+    const at = record.seen?.at ?? record.at;
+    oldest.set(key, Math.min(at, oldest.get(key) ?? at));
+  }
   return [...Map.groupBy(firings, faultKey)].flatMap(([key, group]) => {
     const [first] = group;
     if (!first) return [];
@@ -101,16 +113,17 @@ export function faultRows(
     const deciding = open.length ? open : group;
     const outcome = PRECEDENCE.find((o) => deciding.some((f) => f.outcome === o)) ?? 'person';
     const waits = deciding.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
-    const sentTo = outcome === 'fix' ? links.get(key) : outcome === 'incident' ? incidentLinks.get(key) : undefined;
+    const workLink = outcome === 'fix' ? links.get(key) : outcome === 'incident' ? incidentLinks.get(key) : undefined;
+    const firstAt = Math.min(...group.map((f) => f.firstAt));
     const closedAt = open.length ? undefined : Math.max(...group.map((f) => f.clearedAt ?? 0));
     return {
       component: first.component,
       condition: first.condition,
-      first_seen: iso(Math.min(...group.map((f) => f.firstAt))),
-      last_seen: iso(Math.max(...group.map((f) => f.lastAt))),
+      opened_at: iso(Math.min(firstAt, oldest.get(key) ?? firstAt)),
+      last_seen_at: iso(Math.max(...group.map((f) => f.lastAt))),
       state: open.length ? 'open' : 'closed',
-      outcome,
-      sent_to: sentTo ?? null,
+      treatment: outcome,
+      work_link: workLink ?? null,
       wait_until: outcome === 'waiting' ? (waits.sort().at(-1) ?? null) : null,
       closed_at: closedAt === undefined ? null : iso(closedAt),
       close_reason: closedAt === undefined ? null : 'cleared',
@@ -119,9 +132,9 @@ export function faultRows(
   });
 }
 
-/** Open faults whose outcome has no live destination: no issue, no incident page, and no wait. */
+/** Open faults whose treatment has no live destination: no issue, no incident page, and no wait. */
 export const undelivered = (faults: readonly FaultRow[]): number =>
-  faults.filter((f) => f.state === 'open' && f.outcome !== 'waiting' && !f.sent_to).length;
+  faults.filter((f) => f.state === 'open' && f.treatment !== 'waiting' && !f.work_link).length;
 
 /** Each file is written whole, so a reader never sees half of one. */
 export function writeCatalog(folder: string, events: readonly EventRow[], faults: readonly FaultRow[]): void {
