@@ -14,7 +14,12 @@ export interface Rules {
 /** One firing of one condition. */
 export interface Firing {
   readonly component: string;
-  readonly condition: string;
+  /** The item it is in: its own condition, or the one it was folded into. */
+  condition: string;
+  /** A watcher said this component failed, so its own alert may say the same. */
+  readonly watched: boolean;
+  /** Its own condition, when it was folded into the component's own alert. */
+  foldedFrom?: string;
   readonly instance: string;
   outcome: Outcome;
   reason: string;
@@ -38,7 +43,8 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
   const firings = new Map<string, Firing>();
   let informational = 0;
   for (const { at, detail } of records) {
-    const runtime = subjectKey(detail, registry, rules) || runtimeKey(detail);
+    const subject = subjectKey(detail, registry, rules);
+    const runtime = subject || runtimeKey(detail);
     const components = rowsOf(registry, runtime);
     const component = components.length === 1 ? components[0] : undefined;
     const condition = text(detail.alert_class) || text(detail.source);
@@ -77,6 +83,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     firings.set(key, {
       component: name,
       condition: condition || 'unnamed',
+      watched: subject !== '',
       instance,
       ...(fault || !component
         ? { outcome: 'fix-alert' as const, reason: fault }
@@ -93,7 +100,29 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       flapped: false,
     });
   }
-  return { firings: [...firings.values()], informational };
+  return { firings: fold([...firings.values()]), informational };
+}
+
+/**
+ * A watcher's alert about a component whose own alert is open is the same fault: it joins that item, so it
+ * never makes a second issue. It stays listed there. Alone, it keeps its own item.
+ */
+function fold(firings: Firing[]): Firing[] {
+  const placed = (f: Firing) => f.outcome !== 'fix-alert';
+  for (const firing of firings) {
+    if (!firing.watched || !placed(firing)) continue;
+    const own = firings.find(
+      (f) => f.component === firing.component && !f.watched && placed(f) && f.clearedAt === undefined,
+    );
+    if (own)
+      Object.assign(firing, {
+        foldedFrom: firing.condition,
+        condition: own.condition,
+        outcome: own.outcome,
+        reason: `the same fault as its own open ${own.condition} alert`,
+      });
+  }
+  return firings;
 }
 
 /** The unit that a watcher's alert is about, as a registry key, or "" when it has no row of its own. */
@@ -150,6 +179,7 @@ export function summarize(firings: readonly Firing[]) {
       open: group.filter((f) => f.clearedAt === undefined).length,
       alerts: group.map((f) => ({
         instance: f.instance,
+        ...(f.foldedFrom && { folded_from: f.foldedFrom }),
         open: f.clearedAt === undefined,
         reason: f.reason,
         severity: f.severity || 'unknown',

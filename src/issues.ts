@@ -124,8 +124,9 @@ export async function fileIssues(
     const seen = issue?.open ? Date.parse(issue.state.last) : 0;
     const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
     const before = issue?.open ? (issue.state.checks ?? []) : [];
+    // A folded watcher alert is no check: no check result could ever settle it.
     const checks = CHECK_CONDITIONS.includes(condition)
-      ? [...new Set([...before, ...group.map((f) => f.instance)])]
+      ? [...new Set([...before, ...group.filter((f) => !f.foldedFrom).map((f) => f.instance)])]
       : undefined;
     const state = { component, condition, last, ...(checks && { checks }) };
     await attempt(component, condition, async () => {
