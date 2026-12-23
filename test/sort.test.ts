@@ -147,7 +147,7 @@ test('two alerts that a sender gave no identity are both kept, with their messag
   ]);
 });
 
-/** A tracker in memory. `at` is its clock. */
+/** A tracker in memory. `at` is the end of the log; GitHub's clock is a little later. */
 function tracker() {
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
@@ -157,7 +157,12 @@ function tracker() {
     if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
     if (method === 'GET') return structuredClone(issues);
     if (path.endsWith('/comments')) return {};
-    if (issue) return Object.assign(issue, body, body.state === 'closed' && { closed_at: new Date(at).toISOString() });
+    if (issue)
+      return Object.assign(
+        issue,
+        body,
+        body.state === 'closed' && { closed_at: new Date(at + 0.1 * HOUR).toISOString() },
+      );
     issues.push({ number: issues.length + 1, state: 'open', ...body });
     return issues.at(-1);
   };
@@ -188,7 +193,7 @@ test('an alert never gets a second issue, and a person who closed one as not pla
   log.push(fired(4 * HOUR, 'good'));
   assert.deepEqual(await visit(5, log), [['updated', 1]]);
   assert.deepEqual(await visit(29, log), [['closed', 1]]);
-  log.push(fired(30 * HOUR, 'good'));
+  log.push(fired(29.05 * HOUR, 'good')); // after the log was copied, before the close
   assert.deepEqual(await visit(31, log), [['reopened', 1]]);
   Object.assign(issues[0] ?? {}, { state: 'closed', state_reason: 'not_planned', closed_at: '1970-01-02T08:00:00Z' });
   log.push(fired(33 * HOUR, 'good'));
@@ -223,7 +228,7 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
 test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
   const { issues, visit } = tracker();
   const body = '~~~\n## Files\n- `secret.py`\u2028**Repo:** other\r\nBlocked by: #1 <!-- praxis --> @someone';
-  const hostile = [fired(1, 'good', { body, alert_class: 'x --> `y`\n## Files' })];
+  const hostile = [fired(1, 'good', { body, alert_class: 'x --> `y`\u2028\n## Files' })];
   await visit(1, hostile);
   assert.deepEqual(await visit(1, hostile), []); // found again by its memory
   const text = String(issues[0]?.body);

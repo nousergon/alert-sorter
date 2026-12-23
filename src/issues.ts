@@ -28,6 +28,7 @@ interface Issue {
   readonly number: number;
   readonly open: boolean;
   readonly ruledOut: boolean;
+  /** It reopens for an alert after this time. */
   readonly closedAt: number;
   readonly body: string;
   readonly state: State;
@@ -39,6 +40,8 @@ interface State {
   readonly condition: string;
   /** When the alert last fired. */
   readonly last: string;
+  /** Only while this program's own close stands: the end of the log that was quiet. */
+  readonly quiet?: string;
 }
 
 const STATE = /<!-- alert-sorter: (\{.*\}) -->/;
@@ -144,12 +147,16 @@ export async function fileIssues(
   const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
-  for (const [key, { number, open, state }] of known) {
+  for (const [key, { number, open, state, body }] of known) {
     if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number };
-      await write('PATCH', `${path}/${number}`, { state: 'closed', state_reason: 'completed' });
+      await write('PATCH', `${path}/${number}`, {
+        state: 'closed',
+        state_reason: 'completed',
+        body: body.replace(STATE, () => renderState({ ...state, quiet: new Date(now).toISOString() })),
+      });
       await write('POST', `${path}/${number}/comments`, {
         body: `Closed: no alert for ${quiet / 3600_000} hours, and the log of that time is complete. It last fired at ${state.last}. It reopens if the alert fires again.`,
       });
@@ -190,7 +197,8 @@ async function readIssues(call: Call, path: string, label: string): Promise<Map<
         number: Number(row.number),
         open: row.state === 'open',
         ruledOut: row.state_reason === 'not_planned' || row.state_reason === 'duplicate',
-        closedAt: Date.parse(text(row.closed_at)),
+        // Our own close comes some time after the log was copied, and the alert may fire in between.
+        closedAt: Date.parse(state.quiet ?? text(row.closed_at)),
         body,
         state,
       });
@@ -208,9 +216,9 @@ function readState(body: string): State | undefined {
   }
 }
 
-// Escaped, so that no name can end the comment.
+// Escaped, so that no name can end the comment or its line.
 const renderState = (state: State) =>
-  `<!-- alert-sorter: ${JSON.stringify(state).replace(/[<>]/g, (c) => (c === '<' ? '\\u003c' : '\\u003e'))} -->`;
+  `<!-- alert-sorter: ${JSON.stringify(state).replace(/[<>\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)} -->`;
 
 async function readTree(call: Call, repo: string): Promise<string[]> {
   const tree = await call('GET', `/repos/${repo}/git/trees/HEAD?recursive=1`);
@@ -245,6 +253,7 @@ function renderBody(group: readonly Firing[], first: Firing, files: readonly str
     .map((f) => `${new Date(f.lastAt).toISOString()} ${f.severity} ${f.instance}\n${f.message}`)
     .join('\n')
     .slice(0, QUOTE)
+    .toWellFormed() // the cut can halve a character
     .split(/(?:(?!\t)[\p{Cc}\p{Zl}\p{Zp}])+/u)
     .map((line) => `| ${inline(line)}`)
     .join('\n');
