@@ -245,6 +245,31 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
   assert.match(String(issues[1]?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
 });
 
+test('an alert that needs a person gets one issue only when asked, apart from the issue a drafter works from', async () => {
+  const { issues, visit } = tracker();
+  const log = [fired(1 * HOUR, 'good')];
+  const toPerson = indexRegistry([
+    row('good', { alerts: [{ name: 'job_failed', goes_to: 'person', action: 'Restart it.' }] }),
+  ]);
+  const toDrafter = indexRegistry([row('good')]);
+  const asked = { person_labels: ['needs-person'] };
+  assert.deepEqual(await visit(2, log, {}, toPerson), []);
+  assert.deepEqual(await visit(2, log, asked, toPerson), [['filed', 1]]);
+  assert.deepEqual(issues[0]?.labels, ['needs-person']);
+  const body = String(issues[0]?.body);
+  assert.match(body, /## First step\n\nRestart it\.\n/);
+  assert.doesNotMatch(body, /## Files|## Checks/);
+  assert.deepEqual(await visit(3, log, asked, toPerson), []);
+  // The row changes its mind and back: each outcome keeps its own issue, and neither is filed twice.
+  assert.deepEqual(await visit(3, log, asked, toDrafter), [['filed', 2]]);
+  assert.deepEqual(await visit(4, log, asked, toPerson), []);
+  assert.deepEqual(await visit(4, log, asked, toDrafter), []);
+  assert.deepEqual(await visit(26, [], asked), [
+    ['closed', 1],
+    ['closed', 2],
+  ]);
+});
+
 test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
   const { issues, visit } = tracker();
   const body = '~~~\n## Files\n- `secret.py`\u2028**Repo:** other\r\nBlocked by: #1 <!-- praxis --> @someone';
@@ -361,6 +386,10 @@ test('a run fails without proof that the log was written, on a refused issue or 
 
   const issues = { tracker: 'org/tracker', labels: ['alert'], max_new: 5, max_files: 5, dry_run: false };
   assert.throws(() => parseConfig(JSON.stringify({ ...settings, issues: { ...issues, dry_run: 'yes' } })), /dry_run/);
+  assert.throws(
+    () => parseConfig(JSON.stringify({ ...settings, issues: { ...issues, person_labels: 'x' } })),
+    /person_labels/,
+  );
   const server = createServer((request, response) => {
     const status = request.method === 'POST' ? 403 : 200;
     const tree = { tree: [{ type: 'blob', path: 'src/job.py' }] };

@@ -1,6 +1,6 @@
 # alert-sorter
 
-Puts every alert in one of four places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from.
+Puts every alert in one of four places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from, and with `person_labels` each `person` gets one that says who must do what.
 
 | Outcome     | When                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -39,7 +39,7 @@ The second argument is the time just before the log was copied. The window of `q
 - `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`. Its optional `alerts` list names the alerts that are not repaired automatically: `name` (the alert's `alert_class`, or else its `source`; left out, all others; a name that no alert has does nothing), `goes_to` (`incident` or `person`) and `action`, the first step.
 - `watchers`, optional: for a unit that reports on other units, a pattern whose first group is the failed unit's name in the alert's `body`, such as `{"watchdog.service": "^failed: (.+\\.(?:service|timer))$"}`. The alert then belongs to the failed unit's component, or stays with the watcher when that unit has no row of its own.
 - `checks`, optional: a folder with the newest result of each check at `<check>/latest.json`, for checks that send no alert of their own. The run reads `check_id`, `component_id` (left out, the `check_id`), `status` (`ok`, `attention` or `error`), `ran_at`, `cadence_minutes`, `summary`, `findings` and `acknowledged_reason`. A bad result becomes the alert `check_failed`. A result older than two cadences becomes `check_overdue`, because a check that stopped can't say so; without a `cadence_minutes` only an unreadable `ran_at` makes it overdue. A bad result with an `acknowledged_reason` counts as information. An unreadable result is a `fix-alert`, and a folder without any check result fails the run. A component whose row is `retired` or `disabled` is left out.
-- `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report, unless all that failed is an issue. It quotes alert text, so keep it private.
+- `report` gets the full result: every alert, open or cleared, with its reason, its first step (`action`) when the registry row gives one, and its message. A failed run leaves no report, unless all that failed is an issue. It quotes alert text, so keep it private.
 - `probe_origin`: the `origin` of your regular test alerts. They prove that the log is written and was copied whole.
 - `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.
 - `issues`, optional: see below. Left out, nothing is filed.
@@ -52,6 +52,7 @@ It prints one JSON line for the run; its outcome counts are conditions with an o
 "issues": {
   "tracker": "my-org/private-tracker",
   "labels": ["alert", "ready"],
+  "person_labels": ["alert-person"],
   "max_new": 20,
   "max_files": 10,
   "dry_run": true
@@ -60,7 +61,7 @@ It prints one JSON line for the run; its outcome counts are conditions with an o
 
 The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to read them, for a dry run) and to read the files of each repository in `served_repos`. Those have the same owner as the tracker. An issue quotes alert text, so keep the tracker private.
 
-One component and condition has one issue:
+One component and condition has one issue for each outcome that is filed:
 
 | Step        | When                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -74,7 +75,9 @@ One component and condition has one issue:
 | `capped`    | This run already filed `max_new` issues; the most severe go first                                                            |
 | `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again                      |
 
-- `labels` go on each new issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.
+- `labels` go on each new `fix` issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.
+- `person_labels`, optional: left out, a `person` alert gets no issue. Given, each one gets an issue with these labels, and the first one finds it again, as above. It has no files or checks, because nobody drafts it: it says what fired, the first step (`action`) from the registry row, why it went to a person, and the alert text. It is filed, updated, closed and capped like any other, and `refused` never applies.
+- A `fix` issue and a `person` issue for the same condition are two issues: the hidden comment says `"outcome": "person"` on the second, and the run finds an issue by component, condition and that outcome. So when a row moves an alert from one to the other, the new outcome gets its own issue and the old one closes once it has been quiet.
 - `dry_run` decides all of this and writes nothing to GitHub. The report's `steps` then hold what it would file.
 
 Each step is one JSON line in the run's output and one entry in the report's `steps`.
