@@ -64,7 +64,7 @@ export function indexRegistry(rows: readonly Json[]): Registry {
       repo: text(row.owning_repo),
       sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
       check: text(row.check).trim(),
-      exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).map(readException),
+      exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).filter(handled).map(readException),
     };
     const entry = { component, parent: text(row.parent_component) };
     for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
@@ -78,6 +78,13 @@ export function indexRegistry(rows: readonly Json[]): Registry {
         .map(({ component }) => component),
     ]),
   );
+}
+
+/** An entry with only a name and `send` decides whether the alert reaches a person, not who handles it. */
+function handled(entry: unknown): boolean {
+  if (!isObject(entry)) return true;
+  const { goes_to, action, wait_until, reason, send } = entry;
+  return [goes_to, action, wait_until, reason].some((field) => field !== undefined) || send === undefined;
 }
 
 /** An entry that can't be read still keeps the component's alerts from repair. */
