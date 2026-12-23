@@ -83,7 +83,7 @@ export async function fileIssues(
     call,
     runId,
   }: { now: number; quiet: number; settled: ReadonlySet<string>; call: Call; runId: string },
-): Promise<IssueStep[]> {
+): Promise<{ steps: IssueStep[]; live: Map<string, string> }> {
   const [label] = config.labels;
   const owner = config.tracker.split('/')[0];
   if (!label || !/^[^/]+\/[^/]+$/.test(config.tracker))
@@ -182,7 +182,22 @@ export async function fileIssues(
       return { action: 'closed', number };
     });
   }
-  return steps;
+  return { steps, live: liveIssues(known, steps, config) };
+}
+
+/** The address of each key's open issue after this run. A dry run opens, reopens and closes nothing. */
+function liveIssues(known: ReadonlyMap<string, Issue>, steps: readonly IssueStep[], config: IssueConfig) {
+  const open = new Map([...known].filter(([, issue]) => issue.open).map(([key, { number }]) => [key, number]));
+  for (const step of config.dry_run ? [] : steps) {
+    if (step.action === 'closed') open.delete(keyOf(step));
+    else if ((step.action === 'filed' || step.action === 'reopened') && step.number) open.set(keyOf(step), step.number);
+  }
+  return new Map(
+    [...open].map(([key, number]) => [
+      key,
+      `${process.env.GITHUB_SERVER_URL ?? 'https://github.com'}/${config.tracker}/issues/${number}`,
+    ]),
+  );
 }
 
 const keyOf = ({ component, condition }: { component: string; condition: string }) =>

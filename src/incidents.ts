@@ -42,7 +42,19 @@ export function readIncidents(path: string, now: number, maxAge: number): { aler
     };
   // Only a closed incident is left out: a state nobody knows may be an open one.
   const open = (rows as Json[]).filter((row) => row.state !== 'closed');
-  return { alerts: open.map((row) => ({ at: Math.min(at, now), detail: alertOf(row) })), open: open.length };
+  return {
+    alerts: open.map((row) => ({
+      at: Math.min(at, now),
+      detail: alertOf(row),
+      // Each state of an incident is one event, so a move from open to mitigated is kept.
+      seen: {
+        source: 'incidents',
+        id: `${text(row.id)}:${text(row.state)}`,
+        ...(text(row.url) && { link: text(row.url) }),
+      },
+    })),
+    open: open.length,
+  };
 }
 
 function alertOf(row: Json): Json {

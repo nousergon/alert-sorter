@@ -98,6 +98,29 @@ Each step is one JSON line in the run's output and one entry in the report's `st
 
 Text in the log that is no readable record may be a lost alert. It is reported as an open `fix-alert` that names its file, and the whole records around it are still sorted.
 
+## Catalog
+
+Three more sources, each optional, and the catalog that a run can write:
+
+- `alarms`: one JSON file with the output of the cloud's DescribeAlarms (`MetricAlarms`, `CompositeAlarms`) and DescribeAlarmHistory (`AlarmHistoryItems`, of the types `StateUpdate` and `Action`) for the window. Each change to `ALARM` is an alert named after the alarm, a change to `OK` clears it, and no data is information. An alarm still in `ALARM` from a change before the window is an open alert too. The alarm belongs to the registry row whose `alert_channel` names it, as `cloudwatch-alarm:<name>` or `cloudwatch:<name>`; without one, it is a `fix-alert`. A file without an alarm fails the run.
+- `crucible`: a folder of Crucible alert records, one JSON file per incident in any subfolder. A record last observed in the window is the alert `crucible <condition>` of its failed job, or of `crucible alerts` when the page names several. A deliberate exercise (`synthetic`) is information. A folder without a record fails the run.
+- `catalog`: a folder that gets `events.ndjson` and `faults.ndjson`, one JSON row a line, for `sql/catalog.sql`.
+
+| Table          | Key                      | One row for                                                                                                                                                                            |
+| -------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts.event` | `source`, `source_id`    | Each record read. Its `component` and `condition` name its fault, and `condition` is null for information. `channels` is what the sender says it reached, such as `{"telegram": true}` |
+| `alerts.fault` | `component`, `condition` | Each fault: its outcome, whether it is open, and `sent_to`, the issue or incident page it went to                                                                                      |
+
+`source_id` is the bus event's id in the alert log (or a digest of the record without one), `<condition>:<check>@<time>` for a check result, `<incident>:<state>` for an incident, `<alarm>@<time of the change>` for an alarm, and the `alert_id` for a Crucible record. Reading a record twice stores it once.
+
+Load one run's rows from the folder that holds them. A run already loaded is skipped; events older than 90 days are deleted; an open fault last seen before the run's window, and absent from it, is closed as `quiet`:
+
+```
+psql -X -v ON_ERROR_STOP=1 -v run=2026-01-02T01:00:00Z -f sql/catalog.sql
+```
+
+The run's line gives `undelivered`: open faults whose outcome reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the outcome is `person` or `fix-alert`, which have no destination yet. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
+
 ## Work on it
 
 `npm run check` runs format, lint, types and tests, as CI does. `npm run fix` fixes format.

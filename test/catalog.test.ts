@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { readAlarms } from '../src/alarms.ts';
+import { eventRows, faultRows, tagged, undelivered, writeCatalog } from '../src/catalog.ts';
+import { readCrucible } from '../src/crucible.ts';
+import { readRecords } from '../src/log.ts';
+import { parseConfig, run } from '../src/main.ts';
+import { indexRegistry } from '../src/registry.ts';
+import { sortAlerts } from '../src/sort.ts';
+
+const HOUR = 3600_000;
+const NOW = Date.parse('2026-01-02T00:00:00Z');
+const FROM = NOW - 24 * HOUR;
+const iso = (at: number) => new Date(at).toISOString();
+const folder = () => mkdtempSync(join(tmpdir(), 'catalog-'));
+const row = (id: string, more = {}) => ({
+  component_id: id,
+  owning_repo: 'served',
+  origin: `systemd:${id}.timer`,
+  source_paths: ['src/job.py'],
+  check: 'pytest',
+  ...more,
+});
+const rules = { servedRepos: ['served'], now: NOW };
+
+function alarmFile(content: unknown): string {
+  const path = join(folder(), 'alarms.json');
+  writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
+  return path;
+}
+const change = (name: string, at: number, stateValue: string) => ({
+  AlarmName: name,
+  HistoryItemType: 'StateUpdate',
+  Timestamp: iso(at),
+  HistoryData: JSON.stringify({ newState: { stateValue, stateReason: 'Threshold crossed' } }),
+});
+
+test("a cloud alarm reaches its component's fault, its clear ends it, one still firing from before the window stays open, and an empty copy fails", () => {
+  const path = alarmFile({
+    MetricAlarms: [
+      { AlarmName: 'deploy-missing', StateValue: 'OK' },
+      { AlarmName: 'disk-high', StateValue: 'ALARM', StateTransitionedTimestamp: iso(FROM - 48 * HOUR) },
+    ],
+    CompositeAlarms: [],
+    AlarmHistoryItems: [
+      change('deploy-missing', NOW - 5 * HOUR, 'ALARM'),
+      {
+        AlarmName: 'deploy-missing',
+        HistoryItemType: 'Action',
+        Timestamp: iso(NOW - 5 * HOUR + 1000),
+        HistorySummary: 'Successfully executed action arn',
+      },
+      change('deploy-missing', NOW - 2 * HOUR, 'OK'),
+      change('deploy-missing', FROM - HOUR, 'ALARM'),
+    ],
+  });
+  const registry = indexRegistry([row('deploy', { alert_channel: 'cloudwatch-alarm:deploy-missing' })]);
+  const read = readAlarms(path, FROM, NOW);
+  const { firings, observed } = sortAlerts(read, registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.component, f.condition, f.outcome, f.clearedAt === undefined]),
+    [
+      ['deploy', 'deploy-missing', 'fix', false],
+      ['cloudwatch_alarm=disk-high', 'disk-high', 'fix-alert', true],
+    ],
+  );
+  const events = eventRows(observed);
+  assert.deepEqual(
+    events.map((e) => [e.source_id, e.seen_at, e.channels]),
+    [
+      [`deploy-missing@${iso(NOW - 5 * HOUR)}`, iso(NOW - 5 * HOUR), { sns: true }],
+      [`deploy-missing@${iso(NOW - 2 * HOUR)}`, iso(NOW - 2 * HOUR), { sns: null }],
+      [`disk-high@${iso(FROM - 48 * HOUR)}`, iso(FROM - 48 * HOUR), { sns: null }],
+    ],
+  );
+  for (const empty of [{ MetricAlarms: [], AlarmHistoryItems: [] }, { MetricAlarms: [{ AlarmName: 'a' }] }, '{"Metric'])
+    assert.throws(() => readAlarms(alarmFile(empty), FROM, NOW), /alarm/);
+});
+
+test('a Crucible record last seen before the window is quiet, a deliberate exercise is no fault, and an empty copy fails', () => {
+  const dir = folder();
+  mkdirSync(join(dir, '2026-01-01'));
+  const record = (name: string, more = {}) =>
+    writeFileSync(
+      join(dir, '2026-01-01', name),
+      JSON.stringify({
+        alert_id: name,
+        condition: 'failure',
+        incident_key: name,
+        members: [{ job: 'evaluator' }],
+        synthetic: false,
+        sent: true,
+        destination: 'pages',
+        last_observed_utc: iso(NOW - HOUR),
+        rendered: 'evaluator failed',
+        ...more,
+      }),
+    );
+  record('open.json');
+  record('old.json', { last_observed_utc: iso(FROM - HOUR) });
+  record('drill.json', { synthetic: true });
+  const { firings, observed } = sortAlerts(
+    readCrucible(dir, FROM, NOW),
+    indexRegistry([row('evaluator', { origin: 'crucible' })]),
+    rules,
+  );
+  assert.deepEqual(
+    firings.map((f) => [f.component, f.condition, f.instance]),
+    [['evaluator', 'crucible failure', 'open.json']],
+  );
+  assert.deepEqual(
+    eventRows(observed).map((e) => [e.source_id, e.condition, e.channels]),
+    [
+      ['drill.json', null, { pages: true }],
+      ['open.json', 'crucible failure', { pages: true }],
+    ],
+  );
+  assert.throws(() => readCrucible(folder(), FROM, NOW), /no alert record/);
+});
+
+test('a record read twice is stored once, even without an id, and keeps the channels it was sent to', () => {
+  const line = (id: string, body: string) =>
+    JSON.stringify({
+      ...(id && { id }),
+      time: iso(NOW - HOUR),
+      detail: {
+        runtime: { systemd_unit: 'job.service' },
+        alert_class: 'job_failed',
+        identity_key: 'job',
+        severity: 'error',
+        severity_raw: 'error',
+        body,
+        channels: { telegram: true, sns: null },
+      },
+    });
+  const copy = [line('e-1', 'failed'), line('', 'failed again'), line('', 'failed again'), line('e-1', 'failed')];
+  const { records } = readRecords(copy.join('\n'));
+  const twice = [...tagged('alert log', records), ...tagged('alert log', readRecords(copy.join('\n')).records)];
+  const events = eventRows(sortAlerts(twice, indexRegistry([row('job')]), rules).observed);
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0], {
+    source: 'alert log',
+    source_id: 'e-1',
+    seen_at: iso(NOW - HOUR),
+    component: 'job',
+    condition: 'job_failed',
+    state: null,
+    severity: 'error',
+    text: 'failed',
+    link: null,
+    channels: { telegram: true, sns: null },
+  });
+  assert.match(events[1]?.source_id ?? '', /^[0-9a-f]{32}$/);
+});
+
+test('an open fault with no live destination is counted as undelivered, and a dry run delivers nothing', () => {
+  const registry = indexRegistry([
+    row('fixable'),
+    row('asks', { owning_repo: 'other' }),
+    row('waits', { alerts: [{ wait_until: '2026-01-10', reason: 'ages out' }] }),
+    row('broken', { alerts: [{ goes_to: 'incident', action: 'Follow it.' }] }),
+  ]);
+  const fired = (unit: string, at = NOW - HOUR) => ({
+    at,
+    detail: {
+      runtime: { systemd_unit: `${unit}.service` },
+      alert_class: 'job_failed',
+      identity_key: unit,
+      severity: 'error',
+      severity_raw: 'error',
+    },
+    ...(unit === 'broken' && { seen: { source: 'incidents', id: 'INC-1:open', link: 'https://example.org/INC-1' } }),
+  });
+  const { firings, observed } = sortAlerts(
+    ['fixable', 'asks', 'waits', 'broken'].map((unit) => fired(unit)),
+    registry,
+    rules,
+  );
+  const issue = new Map([[JSON.stringify(['fixable', 'job_failed']), 'https://example.org/issues/1']]);
+  const faults = faultRows(firings, observed, issue, FROM);
+  assert.deepEqual(
+    faults.map((f) => [f.component, f.outcome, f.sent_to, f.wait_until]),
+    [
+      ['fixable', 'fix', 'https://example.org/issues/1', null],
+      ['asks', 'person', null, null],
+      ['waits', 'waiting', null, '2026-01-10'],
+      ['broken', 'incident', 'https://example.org/INC-1', null],
+    ],
+  );
+  assert.equal(undelivered(faults), 1);
+  assert.equal(undelivered(faultRows(firings, observed, new Map(), FROM)), 2);
+});
+
+// The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.
+const dsn = process.env.ALERT_SORTER_TEST_DSN;
+test('loading a run twice changes nothing, a fault gone quiet is closed, and an event past 90 days is not kept', {
+  skip: !dsn && !process.env.CI && 'set ALERT_SORTER_TEST_DSN to a scratch PostgreSQL',
+}, () => {
+  assert.ok(dsn, 'CI must give ALERT_SORTER_TEST_DSN');
+  const psql = (cwd: string, ...args: string[]) => {
+    const result = spawnSync('psql', ['-X', '-q', '-v', 'ON_ERROR_STOP=1', dsn, ...args], { cwd, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  psql(tmpdir(), '-c', 'DROP SCHEMA IF EXISTS alerts CASCADE');
+  const sql = join(import.meta.dirname, '..', 'sql', 'catalog.sql');
+  const load = (run: string, events: ReturnType<typeof eventRows>, faults: ReturnType<typeof faultRows>) => {
+    const dir = folder();
+    writeCatalog(dir, events, faults);
+    return psql(dir, '-v', `run=${run}`, '-f', sql);
+  };
+  const fault = (condition: string, at: number) => ({
+    component: 'job',
+    condition,
+    first_seen: iso(at),
+    last_seen: iso(at),
+    state: 'open' as const,
+    outcome: 'person' as const,
+    sent_to: null,
+    wait_until: null,
+    closed_at: null,
+    close_reason: null,
+    window_start: iso(at - 24 * HOUR),
+  });
+  const event = (id: string, condition: string | null, at: number) => ({
+    source: 'alert log',
+    source_id: id,
+    seen_at: iso(at),
+    component: 'job',
+    condition,
+    state: null,
+    severity: 'error',
+    text: 'it said "no"\\ \u0001 and\nthen',
+    link: null,
+    channels: { telegram: true },
+  });
+  const now = Date.now();
+  const first = [event('a', 'job_failed', now - 2 * HOUR), event('old', 'job_failed', now - 91 * 24 * HOUR)];
+  const out = load('run-1', [...first, event('info', null, now - HOUR)], [fault('job_failed', now - 2 * HOUR)]);
+  assert.match(out, /"events_new" : 2/);
+  assert.match(load('run-1', first, [fault('job_failed', now - 2 * HOUR)]), /already loaded/);
+  load('run-2', first, [fault('job_failed', now - 2 * HOUR)]);
+  assert.equal(
+    psql(
+      tmpdir(),
+      '-At',
+      '-c',
+      "SELECT state, event_count, (SELECT count(*) FROM alerts.event), (SELECT text FROM alerts.event WHERE source_id = 'a') FROM alerts.fault",
+    ),
+    'open|1|2|it said "no"\\ \u0001 and\nthen',
+  );
+  load('run-3', [event('b', 'disk', now)], [fault('disk', now + 25 * HOUR)]);
+  assert.equal(
+    psql(tmpdir(), '-At', '-c', 'SELECT condition, state, close_reason FROM alerts.fault ORDER BY 1'),
+    'disk|open|\njob_failed|closed|quiet',
+  );
+});
+
+test('the catalog rows name only columns of their tables', () => {
+  const sql = readFileSync(join(import.meta.dirname, '..', 'sql', 'catalog.sql'), 'utf8');
+  const columns = (table: string) =>
+    [
+      ...(new RegExp(`CREATE TABLE IF NOT EXISTS alerts\\.${table} \\(([^;]*)\\);`).exec(sql)?.[1] ?? '').matchAll(
+        /^ {2}([a-z_]+) /gm,
+      ),
+    ].map(([, name]) => name);
+  const { firings, observed } = sortAlerts(
+    [
+      {
+        at: NOW,
+        detail: { runtime: { component_id: 'x' }, alert_class: 'c', severity: 'error', severity_raw: 'error' },
+        seen: { source: 's', id: '1' },
+      },
+    ],
+    indexRegistry([row('x')]),
+    rules,
+  );
+  const [event] = eventRows(observed);
+  const [fault] = faultRows(firings, observed, new Map(), FROM);
+  assert.deepEqual(
+    Object.keys(event ?? {}).filter((key) => !columns('event').includes(key)),
+    [],
+  );
+  assert.deepEqual(
+    Object.keys(fault ?? {}).filter((key) => !columns('fault').includes(key)),
+    ['window_start'],
+  );
+});
+
+test('a run writes the catalog of every source it read and says how much is undelivered, and a failed write fails it', async () => {
+  const dir = folder();
+  const log = join(dir, 'log', 'dt=2026-01-01');
+  mkdirSync(log, { recursive: true });
+  const line = (id: string, detail: object) => JSON.stringify({ id, time: iso(NOW - HOUR), detail });
+  const failed = {
+    runtime: { systemd_unit: 'job.service' },
+    alert_class: 'job_failed',
+    severity: 'error',
+    severity_raw: 'error',
+  };
+  writeFileSync(
+    join(log, 'a'),
+    [line('p', { origin: 'probe', severity: 'info', severity_raw: 'info' }), line('f', failed)].join('\n'),
+  );
+  mkdirSync(join(dir, 'registry'));
+  writeFileSync(join(dir, 'registry', 'job.yaml'), JSON.stringify(row('job', { owning_repo: 'other' })));
+  const alarms = alarmFile({ MetricAlarms: [{ AlarmName: 'quiet', StateValue: 'OK' }], AlarmHistoryItems: [] });
+  const settings = {
+    log: join(dir, 'log'),
+    registry: join(dir, 'registry'),
+    report: join(dir, 'report.json'),
+    quiet_hours: 6,
+    probe_origin: 'probe',
+    max_gap_hours: 7,
+    served_repos: [],
+    alarms,
+    catalog: join(dir, 'catalog'),
+  };
+  const summary = await run(parseConfig(JSON.stringify(settings)), NOW);
+  assert.deepEqual([summary.events, summary.faults, summary.undelivered, summary.alarm_records], [2, 1, 1, 0]);
+  const rows = (name: string) =>
+    readFileSync(join(settings.catalog, name), 'utf8')
+      .trim()
+      .split('\n')
+      .map((text) => JSON.parse(text));
+  assert.deepEqual(
+    rows('events.ndjson').map((e) => [e.source_id, e.condition]),
+    [
+      ['p', null],
+      ['f', 'job_failed'],
+    ],
+  );
+  assert.deepEqual(
+    rows('faults.ndjson').map((f) => [f.component, f.outcome, f.state]),
+    [['job', 'person', 'open']],
+  );
+  writeFileSync(join(dir, 'blocked'), '');
+  await assert.rejects(run(parseConfig(JSON.stringify({ ...settings, catalog: join(dir, 'blocked') })), NOW));
+});

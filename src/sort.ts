@@ -25,6 +25,8 @@ export interface Firing {
   readonly instance: string;
   outcome: Outcome;
   reason: string;
+  /** For `waiting`: the date its known wait runs through. */
+  waitUntil?: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
   readonly check: string;
@@ -40,11 +42,22 @@ export interface Firing {
 
 export const SEVERITIES = ['warning', 'error', 'critical'];
 
+/** One record as read, with the item it went to. Without one it was information only, or a clear of nothing open. */
+export interface Observed {
+  readonly record: AlertRecord;
+  readonly component: string;
+  readonly condition: string;
+  readonly severity: string;
+  readonly firing?: Firing;
+}
+
 /** Put every firing in one place by fixed rules. Records come oldest first. */
 export function sortAlerts(records: readonly AlertRecord[], registry: Registry, rules: Rules) {
   const firings = new Map<string, Firing>();
+  const observed: Observed[] = [];
   let informational = 0;
-  for (const { at, detail } of records) {
+  for (const record of records) {
+    const { at, detail } = record;
     const subject = subjectKey(detail, registry, rules);
     const runtime = subject || runtimeKey(detail);
     const components = rowsOf(registry, runtime);
@@ -61,14 +74,17 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     const name = component?.id ?? (runtime || 'unknown sender');
     const key = JSON.stringify([name, condition, instance]);
     const firing = firings.get(key);
-    if (detail.state === 'cleared') {
-      if (firing) firing.clearedAt = at;
-      continue;
-    }
     // Trust a severity only when the sender stated it.
     const severity = detail.severity_raw == null ? '' : text(detail.severity).toLowerCase();
+    const seen = { record, component: name, condition: condition || 'unnamed', severity };
+    if (detail.state === 'cleared') {
+      if (firing) firing.clearedAt = at;
+      observed.push({ ...seen, ...(firing && { firing }) });
+      continue;
+    }
     if (severity === 'info') {
       informational++;
+      observed.push(seen);
       continue;
     }
     const fault = faultOf(runtime, components.length, condition, severity);
@@ -80,9 +96,10 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       firing.clearedAt = undefined;
       firing.message = text(detail.body);
       if (SEVERITIES.indexOf(severity) > SEVERITIES.indexOf(firing.severity)) firing.severity = severity;
+      observed.push({ ...seen, firing });
       continue;
     }
-    firings.set(key, {
+    const created: Firing = {
       component: name,
       condition: condition || 'unnamed',
       watched: subject !== '',
@@ -100,9 +117,11 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       count: 1,
       clearedAt: undefined,
       flapped: false,
-    });
+    };
+    firings.set(key, created);
+    observed.push({ ...seen, firing: created });
   }
-  return { firings: fold([...firings.values()]), informational };
+  return { firings: fold([...firings.values()]), informational, observed };
 }
 
 /**
@@ -145,7 +164,11 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
   return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
-function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
+function place(
+  component: Component,
+  names: readonly string[],
+  rules: Rules,
+): { outcome: Outcome; reason: string; waitUntil?: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
   // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
   const exception = [...names.filter(Boolean), ''].flatMap((name) =>
@@ -165,7 +188,7 @@ function place(component: Component, names: readonly string[], rules: Rules): { 
         outcome: 'person',
         reason: `its registry row has a wait that is refused: ${until} is more than 30 days after this run`,
       };
-    return { outcome: 'waiting', reason: `a known wait until the end of ${until} (UTC): ${reason}` };
+    return { outcome: 'waiting', reason: `a known wait until the end of ${until} (UTC): ${reason}`, waitUntil: until };
   }
   if (exception)
     return {

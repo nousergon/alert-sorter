@@ -31,7 +31,14 @@ export interface Wait {
 /** Registry rows, found by name and by the runtime resource that each row says it runs as. */
 export type Registry = ReadonlyMap<string, readonly Component[]>;
 
-const RUNTIME_FIELDS = ['lambda_function_name', 'github_workflow_ref', 'launchd_label', 'systemd_unit', 'component_id'];
+const RUNTIME_FIELDS = [
+  'lambda_function_name',
+  'github_workflow_ref',
+  'launchd_label',
+  'systemd_unit',
+  'component_id',
+  'cloudwatch_alarm',
+];
 
 export function readRegistry(folder: string): { registry: Registry; switchedOff: ReadonlySet<string> } {
   const rows = readdirSync(folder)
@@ -113,6 +120,9 @@ function originKeys(row: Json): Set<string> {
   if (origin.includes('lambda') || row.substrate === 'lambda') {
     for (const name of names(row)) keys.add(`lambda_function_name=${name}`);
   }
+  // A cloud alarm is the row's whose alert_channel names it: the one place that says which alarm watches what.
+  for (const [, alarm] of text(row.alert_channel).matchAll(/\bcloudwatch(?:-alarm)?:([^\s,;]+)/g))
+    keys.add(`cloudwatch_alarm=${alarm}`);
   return keys;
 }
 
