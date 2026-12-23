@@ -4,14 +4,22 @@ import { type AlertRecord, isObject, type Json, lostRecord, RunError, text } fro
 
 /** A check is overdue once a whole extra run is missing. */
 const MISSED = 2;
+/** The alerts that only a check result can raise, and so only a check result can end. */
+export const CHECK_CONDITIONS = ['check_failed', 'check_overdue'];
 const SEVERITY: Record<string, string> = { attention: 'warning', error: 'error' };
 
 /**
  * An alert for each check whose newest result, `<check>/latest.json`, is bad or overdue.
  * A check that fails quietly, or stops, sends nothing to the alert log.
+ * `settled` names the checks whose newest result is there, in time, and good or accepted.
  */
-export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now: number): AlertRecord[] {
+export function readChecks(
+  folder: string,
+  switchedOff: ReadonlySet<string>,
+  now: number,
+): { alerts: AlertRecord[]; settled: Set<string> } {
   let results = 0;
+  const settled = new Set<string>();
   const alerts = readdirSync(folder)
     .sort()
     .flatMap((name) => {
@@ -29,6 +37,7 @@ export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now
       const component = text(result.component_id) || text(result.check_id);
       if (switchedOff.has(component)) return [];
       const alert = judge(result, now);
+      if (!alert || alert[1] === 'info') settled.add(text(result.check_id));
       if (!alert) return [];
       const [condition, severity, body, at] = alert;
       const detail = {
@@ -43,7 +52,7 @@ export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now
     });
   // An empty copy looks like good news.
   if (results === 0) throw new RunError('the checks folder holds no check result');
-  return alerts;
+  return { alerts, settled };
 }
 
 function judge(result: Json, now: number): [condition: string, severity: string, body: string, at: number] | undefined {

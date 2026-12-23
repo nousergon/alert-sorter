@@ -172,12 +172,19 @@ function tracker() {
     records: Parameters<typeof sortAlerts>[0],
     more: Partial<IssueConfig> = {},
     registry = indexRegistry(['good', 'bad', 'ugly'].map((id) => row(id))),
+    settled: string[] = [],
   ) => {
     at = hour * HOUR;
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
     const { firings } = sortAlerts(window, registry, rules);
-    const steps = await fileIssues(firings, config, { now: at, quiet: 24 * HOUR, call, runId: 'test' });
+    const steps = await fileIssues(firings, config, {
+      now: at,
+      quiet: 24 * HOUR,
+      settled: new Set(settled),
+      call,
+      runId: 'test',
+    });
     return steps.map(({ action, number }) => [action, number]);
   };
   return { issues, visit };
@@ -207,6 +214,18 @@ test('an issue stays open while an alert that nobody could place may be its own'
   await visit(2, log);
   assert.deepEqual(await visit(26, log), [['held', 1]]);
   assert.deepEqual(await visit(45, log), [['closed', 1]]);
+});
+
+test('a check result that went missing never closes the issue that it raised', async () => {
+  const { visit } = tracker();
+  const failed = (at: number, check: string) =>
+    fired(at * HOUR, 'good', { alert_class: 'check_failed', identity_key: check });
+  const settle = (hour: number, ...settled: string[]) => visit(hour, [], {}, undefined, settled);
+  assert.deepEqual(await visit(2, [failed(1, 'disk')]), [['filed', 1]]);
+  assert.deepEqual(await visit(3, [failed(1, 'disk'), failed(0.5, 'memory')]), [['updated', 1]]); // an older second failure
+  assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
+  assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
+  assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
 });
 
 test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
@@ -274,7 +293,9 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
   result('stranger', 1, { status: 'broken' });
   write('torn', '{"check_id":');
   const registry = indexRegistry(['fine', 'failed', 'stopped', 'undated', 'accepted'].map((id) => row(id)));
-  const { firings } = sortAlerts(readChecks(folder, new Set(['off']), now), registry, rules);
+  const { alerts, settled } = readChecks(folder, new Set(['off']), now);
+  assert.deepEqual([...settled], ['accepted', 'fine']);
+  const { firings } = sortAlerts(alerts, registry, rules);
   assert.deepEqual(
     firings.map((f) => [f.instance, f.component, f.condition, f.severity, f.outcome]),
     [

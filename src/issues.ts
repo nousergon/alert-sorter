@@ -1,3 +1,4 @@
+import { CHECK_CONDITIONS } from './checks.ts';
 import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
 
@@ -40,6 +41,8 @@ interface State {
   readonly condition: string;
   /** When the alert last fired. */
   readonly last: string;
+  /** For an alert that check results raise: every check that did. */
+  readonly checks?: readonly string[];
   /** Only while this program's own close stands: the end of the log that was quiet. */
   readonly quiet?: string;
 }
@@ -73,7 +76,13 @@ export function github(): Call {
 export async function fileIssues(
   firings: readonly Firing[],
   config: IssueConfig,
-  { now, quiet, call, runId }: { now: number; quiet: number; call: Call; runId: string },
+  {
+    now,
+    quiet,
+    settled,
+    call,
+    runId,
+  }: { now: number; quiet: number; settled: ReadonlySet<string>; call: Call; runId: string },
 ): Promise<IssueStep[]> {
   const [label] = config.labels;
   const owner = config.tracker.split('/')[0];
@@ -111,8 +120,12 @@ export async function fileIssues(
     if (!first) continue;
     const { component, condition } = first;
     const last = new Date(Math.max(...group.map((f) => f.lastAt))).toISOString();
-    const state = { component, condition, last };
     const issue = known.get(keyOf(first));
+    const before = issue?.open ? (issue.state.checks ?? []) : [];
+    const checks = CHECK_CONDITIONS.includes(condition)
+      ? [...new Set([...before, ...group.map((f) => f.instance)])]
+      : undefined;
+    const state = { component, condition, last, ...(checks && { checks }) };
     await attempt(component, condition, async () => {
       if (!issue) {
         if (filed >= config.max_new) return { action: 'capped' };
@@ -130,7 +143,7 @@ export async function fileIssues(
       const { number } = issue;
       const body = issue.body.replace(STATE, () => renderState(state));
       if (issue.open) {
-        if (last <= issue.state.last) return undefined;
+        if (last <= issue.state.last && (checks?.length ?? 0) <= before.length) return undefined;
         await write('PATCH', `${path}/${number}`, { body });
         return { action: 'updated', number };
       }
@@ -151,14 +164,17 @@ export async function fileIssues(
     if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
-        return { action: 'held', number };
+        return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
+      // A result that is missing says nothing, and the alert log doesn't cover it.
+      if (CHECK_CONDITIONS.includes(state.condition) && !state.checks?.every((check) => settled.has(check)))
+        return { action: 'held', number, reason: 'no good and timely result of each check that raised it' };
       await write('PATCH', `${path}/${number}`, {
         state: 'closed',
         state_reason: 'completed',
         body: body.replace(STATE, () => renderState({ ...state, quiet: new Date(now).toISOString() })),
       });
       await write('POST', `${path}/${number}/comments`, {
-        body: `Closed: no alert for ${quiet / 3600_000} hours, and the log of that time is complete. It last fired at ${state.last}. It reopens if the alert fires again.`,
+        body: `Closed: no alert for ${quiet / 3600_000} hours, and ${state.checks ? 'each check that raised it is now good or accepted' : 'the log of that time is complete'}. It last fired at ${state.last}. It reopens if the alert fires again.`,
       });
       return { action: 'closed', number };
     });

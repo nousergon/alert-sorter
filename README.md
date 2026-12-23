@@ -62,17 +62,17 @@ The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to rea
 
 One component and condition has one issue:
 
-| Step        | When                                                                                                                 |
-| ----------- | -------------------------------------------------------------------------------------------------------------------- |
-| `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                |
-| `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over |
-| `closed`    | It has been quiet for `quiet_hours`                                                                                  |
-| `held`      | It has been quiet, but the log holds an alert that nobody could read or place, and that may be the same one          |
-| `reopened`  | It fired again after its issue was closed                                                                            |
-| `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                       |
-| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which         |
-| `capped`    | This run already filed `max_new` issues; the most severe go first                                                    |
-| `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again              |
+| Step        | When                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                        |
+| `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over         |
+| `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, now has a good or accepted result in time        |
+| `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
+| `reopened`  | It fired again after its issue was closed                                                                                    |
+| `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                               |
+| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which                 |
+| `capped`    | This run already filed `max_new` issues; the most severe go first                                                            |
+| `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again                      |
 
 - `labels` go on each new issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.
 - `dry_run` decides all of this and writes nothing to GitHub. The report's `steps` then hold what it would file.

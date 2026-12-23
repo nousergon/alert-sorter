@@ -88,13 +88,23 @@ export async function run(config: Config, now: number): Promise<Json> {
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
   const { registry, switchedOff } = readRegistry(config.registry);
-  const checks = config.checks ? readChecks(config.checks, switchedOff, now) : [];
-  const { firings, informational } = sortAlerts([...records, ...checks], registry, {
+  const checks = config.checks
+    ? readChecks(config.checks, switchedOff, now)
+    : { alerts: [], settled: new Set<string>() };
+  const { firings, informational } = sortAlerts([...records, ...checks.alerts], registry, {
     servedRepos: config.served_repos,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
-  const steps = config.issues ? await fileIssues(firings, config.issues, { now, quiet, runId, call: github() }) : [];
+  const steps = config.issues
+    ? await fileIssues(firings, config.issues, {
+        now,
+        quiet,
+        settled: checks.settled,
+        runId,
+        call: github(),
+      })
+    : [];
   const conditions = summarize(firings);
   const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome && c.open > 0).length;
   const summary = {
@@ -103,7 +113,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     outcome: steps.some(({ action }) => action === 'failed') ? 'failed' : 'ok',
     records: records.length,
     unreadable,
-    checks: checks.length,
+    checks: checks.alerts.length,
     informational,
     alerts: firings.length,
     open: firings.filter((f) => f.clearedAt === undefined).length,
