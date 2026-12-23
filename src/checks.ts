@@ -30,7 +30,7 @@ export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now
       if (switchedOff.has(component)) return [];
       const alert = judge(result, now);
       if (!alert) return [];
-      const [condition, severity, body] = alert;
+      const [condition, severity, body, at] = alert;
       const detail = {
         runtime: { component_id: component },
         alert_class: condition,
@@ -39,14 +39,14 @@ export function readChecks(folder: string, switchedOff: ReadonlySet<string>, now
         severity_raw: severity,
         body,
       };
-      return [{ at: now, detail }];
+      return [{ at, detail }];
     });
   // An empty copy looks like good news.
   if (results === 0) throw new RunError('the checks folder holds no check result');
   return alerts;
 }
 
-function judge(result: Json, now: number): [condition: string, severity: string, body: string] | undefined {
+function judge(result: Json, now: number): [condition: string, severity: string, body: string, at: number] | undefined {
   const ranAt = Date.parse(text(result.ran_at));
   const due = typeof result.cadence_minutes === 'number' ? result.cadence_minutes * MISSED * 60_000 : Infinity;
   const findings = Array.isArray(result.findings) ? result.findings.filter(isObject) : [];
@@ -59,9 +59,11 @@ function judge(result: Json, now: number): [condition: string, severity: string,
       'check_overdue',
       'error',
       `no result since ${text(result.ran_at) || 'an unknown time'}; the last one: ${body}`,
+      now,
     ];
   if (result.status === 'ok') return undefined;
   // A bad result that a person has accepted is no alert.
   const severity = text(result.acknowledged_reason) ? 'info' : (SEVERITY[text(result.status)] ?? 'error');
-  return ['check_failed', severity, body];
+  // Its own time: an old bad result must not reopen an issue that was closed since.
+  return ['check_failed', severity, body, Math.min(ranAt, now)];
 }

@@ -1,9 +1,10 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readChecks } from './checks.ts';
+import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { readRegistry } from './registry.ts';
-import { sortAlerts, summarize, toAlertmanager } from './sort.ts';
+import { sortAlerts, summarize } from './sort.ts';
 
 const HOUR = 3600_000;
 
@@ -21,10 +22,11 @@ interface Config {
   /** Left out: only the log is read. */
   checks?: string;
   /** Left out: report only. */
-  alertmanager_url?: string;
+  issues?: IssueConfig;
 }
 
-const KINDS: Record<keyof Config, 'string' | 'number' | 'list' | 'patterns'> = {
+type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns';
+const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   log: 'string',
   registry: 'string',
   report: 'string',
@@ -34,9 +36,9 @@ const KINDS: Record<keyof Config, 'string' | 'number' | 'list' | 'patterns'> = {
   served_repos: 'list',
   watchers: 'patterns',
   checks: 'string',
-  alertmanager_url: 'string',
+  issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
 };
-const OPTIONAL = ['watchers', 'checks', 'alertmanager_url'];
+const OPTIONAL = ['watchers', 'checks', 'issues'];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -53,23 +55,27 @@ export function parseConfig(source: string): Config {
   } catch {
     throw new RunError('the configuration is not JSON'); // the parser's message quotes the file
   }
-  if (!isObject(value)) throw new RunError('the configuration is not an object');
+  checkKeys(value, KINDS, 'the configuration');
+  return value as unknown as Config;
+}
+
+function checkKeys(value: unknown, kinds: Record<string, Kind | Record<string, Kind>>, name: string): void {
+  if (!isObject(value)) throw new RunError(`${name} is not an object`);
   for (const key of Object.keys(value))
-    if (!Object.hasOwn(KINDS, key)) throw new RunError(`unknown configuration key ${key}`);
-  for (const [key, kind] of Object.entries(KINDS)) {
+    if (!Object.hasOwn(kinds, key)) throw new RunError(`unknown configuration key ${key}`);
+  for (const [key, kind] of Object.entries(kinds)) {
     const field = value[key];
     if (field === undefined && OPTIONAL.includes(key)) continue;
-    const ok =
-      kind === 'list'
-        ? Array.isArray(field) && field.every((item) => typeof item === 'string')
-        : kind === 'patterns'
-          ? isObject(field) && Object.values(field).every(isPattern)
-          : kind === 'number'
-            ? typeof field === 'number' && field > 0
-            : typeof field === 'string' && field !== '';
-    if (!ok) throw new RunError(`configuration key ${key} must be a ${kind}`);
+    if (typeof kind === 'object') checkKeys(field, kind, `configuration key ${key}`);
+    else if (!fits(field, kind)) throw new RunError(`configuration key ${key} must be a ${kind}`);
   }
-  return value as unknown as Config;
+}
+
+function fits(field: unknown, kind: Kind): boolean {
+  if (kind === 'list') return Array.isArray(field) && field.every((item) => typeof item === 'string');
+  if (kind === 'patterns') return isObject(field) && Object.values(field).every(isPattern);
+  if (kind === 'number') return typeof field === 'number' && field > 0;
+  return typeof field === kind && field !== '';
 }
 
 export async function run(config: Config, now: number): Promise<Json> {
@@ -87,22 +93,14 @@ export async function run(config: Config, now: number): Promise<Json> {
     servedRepos: config.served_repos,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
-  if (config.alertmanager_url) {
-    const response = await fetch(new URL('/api/v2/alerts', config.alertmanager_url), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(toAlertmanager(firings, quiet)),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) throw new RunError(`Alertmanager answered ${response.status}`);
-  }
+  const runId = `alert-sorter:${new Date(now).toISOString()}`;
+  const steps = config.issues ? await fileIssues(firings, config.issues, { now, quiet, runId, call: github() }) : [];
   const conditions = summarize(firings);
   const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome && c.open > 0).length;
   const summary = {
-    run_id: `alert-sorter:${new Date(now).toISOString()}`,
+    run_id: runId,
     step: 'sort',
-    outcome: 'ok',
-    sent: config.alertmanager_url !== undefined,
+    outcome: steps.some(({ action }) => action === 'failed') ? 'failed' : 'ok',
     records: records.length,
     unreadable,
     checks: checks.length,
@@ -113,8 +111,10 @@ export async function run(config: Config, now: number): Promise<Json> {
     fix_alert: count('fix-alert'),
     incident: count('incident'),
     person: count('person'),
+    dry_run: config.issues?.dry_run ?? true,
+    issues: Object.fromEntries([...Map.groupBy(steps, ({ action }) => action)].map(([a, all]) => [a, all.length])),
   };
-  writeFileSync(`${config.report}.new`, `${JSON.stringify({ ...summary, items: conditions })}\n`);
+  writeFileSync(`${config.report}.new`, `${JSON.stringify({ ...summary, items: conditions, steps })}\n`);
   renameSync(`${config.report}.new`, config.report);
   return summary;
 }
@@ -127,6 +127,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!path || !(now <= Date.now())) throw new RunError('usage: alert-sorter CONFIG.json TIME_THE_LOG_WAS_COPIED');
     const summary = await run(parseConfig(readFileSync(path, 'utf8')), now);
     console.log(JSON.stringify(summary));
+    if (summary.outcome !== 'ok') process.exitCode = 1;
   } catch (error) {
     // Any other error's text can quote private input, so only its kind is logged.
     const reason = error instanceof RunError ? error.message : error instanceof Error ? error.name : 'unknown';

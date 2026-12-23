@@ -1,6 +1,6 @@
 # alert-sorter
 
-Puts every alert in one of four places by fixed rules, with no model. The first version only reports: it files nothing.
+Puts every alert in one of four places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from.
 
 | Outcome     | When                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -42,9 +42,42 @@ The second argument is the time just before the log was copied. The window of `q
 - `report` gets the full result: every alert, open or cleared, with its reason and message. A failed run leaves no report. It quotes alert text, so keep it private.
 - `probe_origin`: the `origin` of your regular test alerts. They prove that the log is written and was copied whole.
 - `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.
-- `alertmanager_url`, optional: also send every alert to this Alertmanager.
+- `issues`, optional: see below. Left out, nothing is filed.
 
-It prints one JSON line; its outcome counts are conditions with an open alert. It exits 1 when it fails.
+It prints one JSON line for the run; its outcome counts are conditions with an open alert. It exits 1 when it fails.
+
+## Issues
+
+```json
+"issues": {
+  "tracker": "my-org/private-tracker",
+  "labels": ["alert", "ready"],
+  "max_new": 20,
+  "max_files": 10,
+  "dry_run": true
+}
+```
+
+The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to read them, for a dry run) and to read the files of each repository in `served_repos`. Those have the same owner as the tracker. An issue quotes alert text, so keep the tracker private.
+
+One component and condition has one issue:
+
+| Step        | When                                                                                                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------------------- |
+| `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                |
+| `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over |
+| `closed`    | It has been quiet for `quiet_hours`                                                                                  |
+| `held`      | It has been quiet, but the log holds an alert that nobody could read or place, and that may be the same one          |
+| `reopened`  | It fired again after its issue was closed                                                                            |
+| `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                       |
+| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which         |
+| `capped`    | This run already filed `max_new` issues; the most severe go first                                                    |
+| `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again              |
+
+- `labels` go on each new issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.
+- `dry_run` decides all of this and writes nothing to GitHub. The report's `steps` then hold what it would file.
+
+Each step is one JSON line in the run's output and one entry in the report's `steps`.
 
 Text in the log that is no readable record may be a lost alert. It is reported as an open `fix-alert` that names its file, and the whole records around it are still sorted.
 

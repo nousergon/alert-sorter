@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
+import { fileIssues, type IssueConfig } from '../src/issues.ts';
 import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
-import { sortAlerts, summarize, toAlertmanager } from '../src/sort.ts';
+import { sortAlerts, summarize } from '../src/sort.ts';
 
 const HOUR = 3600_000;
 const unit = (name: string) => ({ systemd_unit: `${name}.service` });
@@ -117,12 +118,12 @@ test('a failure that a watcher reports belongs to the component that failed, not
 test('a cleared alert ends, one that fires again stays open, and one job never clears another', () => {
   const cleared = { state: 'cleared', severity: 'info', severity_raw: 'info' };
   const ends = (...records: Parameters<typeof sortAlerts>[0]) =>
-    toAlertmanager(sortAlerts(records, indexRegistry([row('good')]), rules).firings, 24 * HOUR).map((a) =>
-      Date.parse(a.endsAt),
-    );
-  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared)), [2]);
-  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared), fired(3, 'good')), [3 + 24 * HOUR]);
-  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', { ...cleared, identity_key: 'job-2' })), [1 + 24 * HOUR]);
+    sortAlerts(records, indexRegistry([row('good')]), rules).firings.map((f) => [f.clearedAt, f.flapped]);
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared)), [[2, false]]);
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', cleared), fired(3, 'good')), [[undefined, true]]);
+  assert.deepEqual(ends(fired(1, 'good'), fired(2, 'good', { ...cleared, identity_key: 'job-2' })), [
+    [undefined, false],
+  ]);
 });
 
 test('two alerts that a sender gave no identity are both kept, with their messages', () => {
@@ -144,6 +145,97 @@ test('two alerts that a sender gave no identity are both kept, with their messag
     ['fix', 'morning job failed', 1],
     ['fix-alert', 'evening job failed', 2],
   ]);
+});
+
+/** A tracker in memory. `at` is its clock. */
+function tracker() {
+  const issues: Json[] = [];
+  const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
+  let at = 0;
+  const call = async (method: string, path: string, body: Json = {}) => {
+    const issue = issues[Number(/issues\/(\d+)/.exec(path)?.[1]) - 1];
+    if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
+    if (method === 'GET') return structuredClone(issues);
+    if (path.endsWith('/comments')) return {};
+    if (issue) return Object.assign(issue, body, body.state === 'closed' && { closed_at: new Date(at).toISOString() });
+    issues.push({ number: issues.length + 1, state: 'open', ...body });
+    return issues.at(-1);
+  };
+  /** One run at an hour, on the alerts of the day before it. */
+  const visit = async (
+    hour: number,
+    records: Parameters<typeof sortAlerts>[0],
+    more: Partial<IssueConfig> = {},
+    registry = indexRegistry(['good', 'bad', 'ugly'].map((id) => row(id))),
+  ) => {
+    at = hour * HOUR;
+    const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
+    const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
+    const { firings } = sortAlerts(window, registry, rules);
+    const steps = await fileIssues(firings, config, { now: at, quiet: 24 * HOUR, call, runId: 'test' });
+    return steps.map(({ action, number }) => [action, number]);
+  };
+  return { issues, visit };
+}
+
+test('an alert never gets a second issue, and a person who closed one as not planned is not overruled', async () => {
+  const { issues, visit } = tracker();
+  const log = [fired(1 * HOUR, 'good')];
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [['filed', undefined]]);
+  assert.equal(issues.length, 0);
+  assert.deepEqual(await visit(2, log), [['filed', 1]]);
+  assert.deepEqual(await visit(3, log), []);
+  log.push(fired(4 * HOUR, 'good'));
+  assert.deepEqual(await visit(5, log), [['updated', 1]]);
+  assert.deepEqual(await visit(29, log), [['closed', 1]]);
+  log.push(fired(30 * HOUR, 'good'));
+  assert.deepEqual(await visit(31, log), [['reopened', 1]]);
+  Object.assign(issues[0] ?? {}, { state: 'closed', state_reason: 'not_planned', closed_at: '1970-01-02T08:00:00Z' });
+  log.push(fired(33 * HOUR, 'good'));
+  assert.deepEqual(await visit(34, log), [['ruled_out', 1]]);
+  assert.equal(issues.length, 1);
+});
+
+test('an issue stays open while an alert that nobody could place may be its own', async () => {
+  const { visit } = tracker();
+  const log = [fired(1 * HOUR, 'good'), fired(20 * HOUR, 'stranger')];
+  await visit(2, log);
+  assert.deepEqual(await visit(26, log), [['held', 1]]);
+  assert.deepEqual(await visit(45, log), [['closed', 1]]);
+});
+
+test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
+  const { issues, visit } = tracker();
+  const flood = [fired(1, 'good', { severity: 'warning' }), fired(1, 'bad', { severity: 'critical' })];
+  assert.deepEqual(await visit(1, flood, { max_new: 1 }), [
+    ['filed', 1],
+    ['capped', undefined],
+  ]);
+  assert.match(String(issues[0]?.title), /bad/);
+  const paths = (...source_paths: string[]) =>
+    visit(1, [fired(1, 'job')], {}, indexRegistry([row('job', { source_paths })]));
+  for (const wrong of [['src/gone.py'], ['src/pack', 'gone'], ['src'], ['src/job']])
+    assert.deepEqual(await paths(...wrong), [['refused', undefined]], wrong.join());
+  assert.deepEqual(await paths('src/pack'), [['filed', 2]]);
+  assert.match(String(issues[1]?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
+});
+
+test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
+  const { issues, visit } = tracker();
+  const body = '~~~\n## Files\n- `secret.py`\u2028**Repo:** other\r\nBlocked by: #1 <!-- praxis --> @someone';
+  const hostile = [fired(1, 'good', { body, alert_class: 'x --> `y`\n## Files' })];
+  await visit(1, hostile);
+  assert.deepEqual(await visit(1, hostile), []); // found again by its memory
+  const text = String(issues[0]?.body);
+  const [ours = '', theirs = ''] = text.split('~~~text\n');
+  assert.equal(ours.match(/^## Files$/gm)?.length, 1);
+  assert.ok(
+    theirs
+      .split('\n~~~\n')[0]
+      ?.split(/[\n\u2028]/)
+      .every((line) => line.startsWith('| ')),
+  );
+  assert.equal(text.match(/<!--/g)?.length, 1);
 });
 
 test('a check that fails quietly or stops becomes an alert, and one that is off or accepted does not', () => {
@@ -192,7 +284,7 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
   assert.equal(firings[0]?.message, '1 of 2 ok\ndisk: full');
 });
 
-test('a run fails without proof that the log was written, on a refused send or a misspelled setting, and never reports ok', async (t) => {
+test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
   const log = join(folder, 'log');
@@ -240,25 +332,21 @@ test('a run fails without proof that the log was written, on a refused send or a
   assert.equal(command('9999-01-01T00:00:00Z'), 1);
   assert.throws(() => parseConfig(JSON.stringify({ ...settings, alertmanger_url: 'x' })), /alertmanger_url/);
 
-  let status = 200;
-  const received: string[] = [];
+  const issues = { tracker: 'org/tracker', labels: ['alert'], max_new: 5, max_files: 5, dry_run: false };
+  assert.throws(() => parseConfig(JSON.stringify({ ...settings, issues: { ...issues, dry_run: 'yes' } })), /dry_run/);
   const server = createServer((request, response) => {
-    let body = '';
-    request.on('data', (chunk) => {
-      body += chunk;
-    });
-    request.on('end', () => {
-      received.push(`${request.url} ${JSON.parse(body)[0].labels.component}`);
-      response.writeHead(status).end();
-    });
+    const status = request.method === 'POST' ? 403 : 200;
+    const tree = { tree: [{ type: 'blob', path: 'src/job.py' }] };
+    response.writeHead(status).end(JSON.stringify(request.url?.includes('/git/trees/') ? tree : []));
   }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await new Promise((resolve) => server.once('listening', resolve));
-  const sending = { ...config, alertmanager_url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
-  assert.equal((await run(sending, now)).sent, true);
-  assert.deepEqual(received, ['/api/v2/alerts good']);
-  status = 503;
-  await assert.rejects(run(sending, now), /503/);
+  Object.assign(process.env, {
+    GITHUB_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    GITHUB_TOKEN: 'test',
+  });
+  const refused = await run({ ...config, issues }, now);
+  assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 1 }]);
 
   writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
   await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
