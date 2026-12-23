@@ -55,7 +55,7 @@ test('a damaged record never hides itself or the whole records around it', () =>
   assert.deepEqual(read(`{"detail":{}}${two}`), [true, 2]);
 });
 
-test('an alert is never drafted unless its row says where the code is and how to check it', () => {
+test('an alert is never drafted unless its row says where the code is and how to check it, and a send decision never stops a repair', () => {
   const registry = indexRegistry([
     row('good'),
     row('drafter', { alerts: [{ goes_to: 'incident', action: 'Restart it.' }] }),
@@ -66,6 +66,7 @@ test('an alert is never drafted unless its row says where the code is and how to
         { name: 'feed', goes_to: 'incident', action: 'Stop it.' },
       ],
     }),
+    row('sender', { alerts: [{ name: 'job_failed', send: 'stored' }] }),
     row('garbled', { alerts: 'job_failed' }),
     row('blank', { alerts: null }),
     row('elsewhere', { owning_repo: 'other' }),
@@ -89,6 +90,7 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('mixed', { alert_class: 'other', source: 'job_failed' }), [['mixed', 'person']]);
   assert.deepEqual(outcome('both'), [['both', 'person']]);
   assert.deepEqual(outcome('both', { alert_class: null, source: 'feed' }), [['both', 'incident']]);
+  assert.deepEqual(outcome('sender'), [['sender', 'fix']]);
   assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
   assert.deepEqual(outcome('blank'), [['blank', 'person']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
