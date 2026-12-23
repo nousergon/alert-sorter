@@ -1,20 +1,27 @@
 import { createHash } from 'node:crypto';
 import { type AlertRecord, type Json, text } from './log.ts';
-import { type Component, type Registry, rowsOf, runtimeKey } from './registry.ts';
+import { type Component, type Registry, rowsOf, runtimeKey, type Wait } from './registry.ts';
 
-export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
+export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person' | 'waiting';
 
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
   /** For a unit that watches others: how to find the failed unit's name in an alert's body. */
   readonly watchers?: Readonly<Record<string, RegExp>>;
+  /** The run's time, which a known wait is measured from. */
+  readonly now: number;
 }
 
 /** One firing of one condition. */
 export interface Firing {
   readonly component: string;
-  readonly condition: string;
+  /** The item it is in: its own condition, or the one it was folded into. */
+  condition: string;
+  /** A watcher said this component failed, so its own alert may say the same. */
+  readonly watched: boolean;
+  /** Its own condition, when it was folded into the component's own alert. */
+  foldedFrom?: string;
   readonly instance: string;
   outcome: Outcome;
   reason: string;
@@ -38,7 +45,8 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
   const firings = new Map<string, Firing>();
   let informational = 0;
   for (const { at, detail } of records) {
-    const runtime = subjectKey(detail, registry, rules) || runtimeKey(detail);
+    const subject = subjectKey(detail, registry, rules);
+    const runtime = subject || runtimeKey(detail);
     const components = rowsOf(registry, runtime);
     const component = components.length === 1 ? components[0] : undefined;
     const condition = text(detail.alert_class) || text(detail.source);
@@ -77,6 +85,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     firings.set(key, {
       component: name,
       condition: condition || 'unnamed',
+      watched: subject !== '',
       instance,
       ...(fault || !component
         ? { outcome: 'fix-alert' as const, reason: fault }
@@ -93,7 +102,29 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       flapped: false,
     });
   }
-  return { firings: [...firings.values()], informational };
+  return { firings: fold([...firings.values()]), informational };
+}
+
+/**
+ * A watcher's alert about a component whose own alert is open is the same fault: it joins that item, so it
+ * never makes a second issue. It stays listed there. Alone, it keeps its own item.
+ */
+function fold(firings: Firing[]): Firing[] {
+  const placed = (f: Firing) => f.outcome !== 'fix-alert';
+  for (const firing of firings) {
+    if (!firing.watched || !placed(firing)) continue;
+    const own = firings.find(
+      (f) => f.component === firing.component && !f.watched && placed(f) && f.clearedAt === undefined,
+    );
+    if (own)
+      Object.assign(firing, {
+        foldedFrom: firing.condition,
+        condition: own.condition,
+        outcome: own.outcome,
+        reason: `the same fault as its own open ${own.condition} alert`,
+      });
+  }
+  return firings;
 }
 
 /** The unit that a watcher's alert is about, as a registry key, or "" when it has no row of its own. */
@@ -116,9 +147,26 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
 
 function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
+  // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
   const exception = [...names.filter(Boolean), ''].flatMap((name) =>
-    component.exceptions.filter((entry) => entry.name === name),
+    component.exceptions.filter((entry) => entry.name === name && !(entry.wait && rules.now >= waitEnd(entry.wait))),
   )[0];
+  if (exception?.wait) {
+    const { until, reason } = exception.wait;
+    const end = waitEnd(exception.wait);
+    // A wait without an end in sight would be a mute, so it is refused and the alert goes to a person.
+    if (Number.isNaN(end))
+      return {
+        outcome: 'person',
+        reason: 'its registry row has a wait that is refused: wait_until needs a YYYY-MM-DD date and a reason',
+      };
+    if (end - rules.now > MAX_WAIT)
+      return {
+        outcome: 'person',
+        reason: `its registry row has a wait that is refused: ${until} is more than 30 days after this run`,
+      };
+    return { outcome: 'waiting', reason: `a known wait until the end of ${until} (UTC): ${reason}` };
+  }
   if (exception)
     return {
       outcome: exception.outcome,
@@ -133,6 +181,16 @@ function place(component: Component, names: readonly string[], rules: Rules): { 
   return missing.length
     ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}` }
     : { outcome: 'fix', reason: 'served repository with source_paths and check' };
+}
+
+const DAY = 86_400_000;
+const MAX_WAIT = 30 * DAY;
+
+/** When a wait ends: 00:00 UTC on the day after its date. NaN without a real date or a reason. */
+function waitEnd({ until, reason }: Wait): number {
+  const start = Date.parse(`${until}T00:00:00Z`);
+  const real = /^\d{4}-\d{2}-\d{2}$/.test(until) && new Date(start || 0).toISOString().startsWith(until);
+  return real && reason ? start + DAY : Number.NaN;
 }
 
 /** The report: one row per component, condition and outcome, with every alert in it. */
@@ -150,6 +208,7 @@ export function summarize(firings: readonly Firing[]) {
       open: group.filter((f) => f.clearedAt === undefined).length,
       alerts: group.map((f) => ({
         instance: f.instance,
+        ...(f.foldedFrom && { folded_from: f.foldedFrom }),
         open: f.clearedAt === undefined,
         reason: f.reason,
         severity: f.severity || 'unknown',

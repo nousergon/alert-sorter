@@ -18,6 +18,14 @@ export interface Exception {
   readonly outcome: 'incident' | 'person';
   /** The first step for whoever gets it. */
   readonly action: string;
+  /** A known wait with an end date: such an entry only waits, and its goes_to and action are not used. */
+  readonly wait?: Wait;
+}
+
+/** `wait_until` (YYYY-MM-DD, through the end of that day in UTC) and `reason`, as the row gives them. */
+export interface Wait {
+  readonly until: string;
+  readonly reason: string;
 }
 
 /** Registry rows, found by name and by the runtime resource that each row says it runs as. */
@@ -56,7 +64,7 @@ export function indexRegistry(rows: readonly Json[]): Registry {
       repo: text(row.owning_repo),
       sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
       check: text(row.check).trim(),
-      exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).map(readException),
+      exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).filter(handled).map(readException),
     };
     const entry = { component, parent: text(row.parent_component) };
     for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
@@ -72,10 +80,22 @@ export function indexRegistry(rows: readonly Json[]): Registry {
   );
 }
 
+/** An entry with only a name and `send` decides whether the alert reaches a person, not who handles it. */
+function handled(entry: unknown): boolean {
+  if (!isObject(entry)) return true;
+  const { goes_to, action, wait_until, reason, send } = entry;
+  return [goes_to, action, wait_until, reason].some((field) => field !== undefined) || send === undefined;
+}
+
 /** An entry that can't be read still keeps the component's alerts from repair. */
 function readException(entry: unknown): Exception {
-  const { name, goes_to, action } = isObject(entry) ? entry : {};
-  return { name: text(name), outcome: goes_to === 'incident' ? 'incident' : 'person', action: text(action) };
+  const { name, goes_to, action, wait_until, reason } = isObject(entry) ? entry : {};
+  return {
+    name: text(name),
+    outcome: goes_to === 'incident' ? 'incident' : 'person',
+    action: text(action),
+    ...(wait_until !== undefined && { wait: { until: text(wait_until), reason: text(reason).trim() } }),
+  };
 }
 
 const names = (row: Json): string[] =>

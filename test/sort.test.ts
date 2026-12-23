@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
+import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
 import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
@@ -36,7 +37,7 @@ const row = (id: string, more: Json = {}): Json => ({
   check: 'pytest tests/test_job.py',
   ...more,
 });
-const rules = { servedRepos: ['served'] };
+const rules = { servedRepos: ['served'], now: 0 };
 
 test('a damaged record never hides itself or the whole records around it', () => {
   const one = '{"time":"2026-01-01T00:00:00Z","detail":{"n":1,"body":"}\\"{"}}';
@@ -54,7 +55,7 @@ test('a damaged record never hides itself or the whole records around it', () =>
   assert.deepEqual(read(`{"detail":{}}${two}`), [true, 2]);
 });
 
-test('an alert is never drafted unless its row says where the code is and how to check it', () => {
+test('an alert is never drafted unless its row says where the code is and how to check it, and a send decision never stops a repair', () => {
   const registry = indexRegistry([
     row('good'),
     row('drafter', { alerts: [{ goes_to: 'incident', action: 'Restart it.' }] }),
@@ -65,6 +66,7 @@ test('an alert is never drafted unless its row says where the code is and how to
         { name: 'feed', goes_to: 'incident', action: 'Stop it.' },
       ],
     }),
+    row('sender', { alerts: [{ name: 'job_failed', send: 'stored' }] }),
     row('garbled', { alerts: 'job_failed' }),
     row('blank', { alerts: null }),
     row('elsewhere', { owning_repo: 'other' }),
@@ -88,6 +90,7 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('mixed', { alert_class: 'other', source: 'job_failed' }), [['mixed', 'person']]);
   assert.deepEqual(outcome('both'), [['both', 'person']]);
   assert.deepEqual(outcome('both', { alert_class: null, source: 'feed' }), [['both', 'incident']]);
+  assert.deepEqual(outcome('sender'), [['sender', 'fix']]);
   assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
   assert.deepEqual(outcome('blank'), [['blank', 'person']]);
   assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
@@ -173,11 +176,12 @@ function tracker() {
     more: Partial<IssueConfig> = {},
     registry = indexRegistry(['good', 'bad', 'ugly'].map((id) => row(id))),
     settled: string[] = [],
+    sorting: Parameters<typeof sortAlerts>[2] = rules,
   ) => {
     at = hour * HOUR;
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
-    const { firings } = sortAlerts(window, registry, rules);
+    const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
     const steps = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
@@ -227,6 +231,77 @@ test('a check result that went missing never closes the issue that it raised', a
   assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
   assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
   assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
+});
+
+test('an alert with a known wait is not filed until its date, and its open issue is left as is', async () => {
+  const { issues, visit } = tracker();
+  const wait = { alerts: [{ wait_until: '1970-01-02', reason: 'old rows age out of the window' }] };
+  const waiting = indexRegistry([row('good', wait), row('bad', wait)]);
+  const log = [fired(1 * HOUR, 'good')];
+  assert.deepEqual(await visit(2, log), [['filed', 1]]); // filed before the wait was written
+  const body = issues[0]?.body;
+  log.push(fired(3 * HOUR, 'good'), fired(3 * HOUR, 'bad'), fired(46 * HOUR, 'good'), fired(46 * HOUR, 'bad'));
+  assert.deepEqual(await visit(4, log, {}, waiting), []);
+  assert.deepEqual(await visit(47, log, {}, waiting), []);
+  assert.equal(issues[0]?.body, body);
+  assert.equal(issues[0]?.state, 'open');
+  const [firing] = sortAlerts(log, waiting, { ...rules, now: 47 * HOUR }).firings;
+  assert.equal(firing?.outcome, 'waiting');
+  assert.match(String(firing?.reason), /1970-01-02.*old rows age out of the window/);
+  log.push(fired(48.5 * HOUR, 'good'), fired(48.5 * HOUR, 'bad'));
+  assert.deepEqual(await visit(49, log, {}, waiting), [
+    ['updated', 1],
+    ['filed', 2],
+  ]);
+});
+
+test('a wait more than 30 days ahead is refused, not a mute', () => {
+  const outcome = (wait: Json) =>
+    sortAlerts([fired(0, 'good')], indexRegistry([row('good', { alerts: [wait] })]), rules).firings.map((f) => [
+      f.outcome,
+      f.reason.includes('refused'),
+    ]);
+  const reason = 'a backfill ends';
+  assert.deepEqual(outcome({ wait_until: '1970-01-30', reason }), [['waiting', false]]); // ends 30 days on
+  assert.deepEqual(outcome({ wait_until: '1970-01-31', reason }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: '1970-01-30' }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: '1970-02-30', reason }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: 'soon', reason, goes_to: 'incident' }), [['person', true]]);
+});
+
+test('a failing timer and its own failing check make one issue', async () => {
+  const { issues, visit } = tracker();
+  const watched = { ...rules, watchers: { 'box.service': /^timer job failing: (\S+)/ } };
+  const registry = indexRegistry([row('box'), row('job'), row('lone')]);
+  const timer = (hour: number, name: string) =>
+    fired(hour * HOUR, 'box', {
+      alert_class: 'box_health',
+      identity_key: name,
+      body: `timer job failing: ${name}.timer`,
+    });
+  const check = fired(1 * HOUR, 'job', { alert_class: 'check_failed', identity_key: 'job-check' });
+  const log = [timer(1, 'job'), check, timer(1, 'lone')];
+  assert.deepEqual(await visit(2, log, {}, registry, [], watched), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
+  assert.deepEqual(
+    issues.map((issue) => issue.title),
+    ['Alert: job: check_failed', 'Alert: lone: box_health'],
+  );
+  const [item] = summarize(sortAlerts(log, registry, watched).firings);
+  assert.deepEqual(
+    item?.alerts.map((a) => [a.instance, a.folded_from]),
+    [
+      ['job', 'box_health'],
+      ['job-check', undefined],
+    ],
+  );
+  // The folded timer is no check: the check's good result alone closes the issue.
+  assert.deepEqual(await visit(26, [], {}, registry, ['job-check'], watched), [
+    ['closed', 1],
+    ['closed', 2],
+  ]);
 });
 
 test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
@@ -369,6 +444,64 @@ test("a condition's issue closes when that condition is gone while the check sti
   ]);
 });
 
+const incidentList = (generated: number, rows: Json[]) =>
+  JSON.stringify({ generated_utc: new Date(generated).toISOString(), rows });
+const incident = (id: string, sev: string, more: Json = {}) => ({
+  id,
+  sev,
+  state: 'open',
+  summary: 'job failed twice',
+  url: `https://example.org/issues/${id}`,
+  age_days: 1,
+  age_limit_days: 14,
+  ...more,
+});
+
+test('an incident list that is stale, torn or missing is reported, never read as no incidents', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-incidents-'));
+  const now = 100 * HOUR;
+  const outcomes = (content?: string) => {
+    const path = join(folder, 'incidents.json');
+    if (content === undefined) rmSync(path, { force: true });
+    else writeFileSync(path, content);
+    const { alerts } = readIncidents(path, now, 7 * HOUR);
+    const registry = new Map([...indexRegistry([row('good')]), INCIDENT_ROW]);
+    return sortAlerts(alerts, registry, rules).firings.map((f) => [f.condition, f.outcome]);
+  };
+  assert.deepEqual(outcomes(incidentList(now - 8 * HOUR, [])), [['stale incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes('{"generated_utc":'), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(incidentList(now, [{ sev: 'SEV1' }])), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(incidentList(now - 6 * HOUR, [])), []);
+});
+
+test('an open incident goes to the incident process and never gets a drafted issue', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-incidents-'));
+  const path = join(folder, 'incidents.json');
+  const rows = [
+    incident('example-I1', 'SEV2', { age_days: 15 }),
+    incident('example-I2', 'SEV4', { state: 'closed' }),
+    incident('example-I3', 'SEV9'),
+  ];
+  writeFileSync(path, incidentList(HOUR, rows));
+  const { alerts, open } = readIncidents(path, HOUR, 7 * HOUR);
+  assert.equal(open, 2);
+  const registry = new Map([...indexRegistry([row('good')]), INCIDENT_ROW]);
+  const { firings } = sortAlerts(alerts, registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.instance, f.outcome, f.severity]),
+    [
+      ['example-I1', 'incident', 'critical'],
+      ['example-I3', 'fix-alert', ''],
+    ],
+  );
+  assert.equal(
+    firings[0]?.message,
+    'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
+  );
+  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
+});
+
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
@@ -403,6 +536,14 @@ test('a run fails without proof that the log was written, on a refused issue or 
     ['fix', 'job failed'],
     ['fix-alert', 'dt=2026-01-01/a holds text that is no readable record'],
   ]);
+
+  writeFileSync(join(folder, 'incidents.json'), incidentList(now, [incident('example-I1', 'SEV3')]));
+  const withIncidents = await run(
+    parseConfig(JSON.stringify({ ...settings, incidents: join(folder, 'incidents.json') })),
+    now,
+  );
+  assert.deepEqual([withIncidents.incident_records, withIncidents.incident], [1, 1]);
+  assert.equal('incident_records' in summary, false);
 
   await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
   assert.equal(existsSync(settings.report), false);
