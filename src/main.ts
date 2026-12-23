@@ -101,6 +101,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     : { alerts: [], open: undefined };
   const { firings, informational } = sortAlerts([...records, ...checks.alerts, ...incidents.alerts], registry, {
     servedRepos: config.served_repos,
+    now,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
@@ -131,6 +132,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     fix_alert: count('fix-alert'),
     incident: count('incident'),
     person: count('person'),
+    waiting: count('waiting'),
     dry_run: config.issues?.dry_run ?? true,
     issues: Object.fromEntries([...Map.groupBy(steps, ({ action }) => action)].map(([a, all]) => [a, all.length])),
   };

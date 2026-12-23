@@ -37,7 +37,7 @@ const row = (id: string, more: Json = {}): Json => ({
   check: 'pytest tests/test_job.py',
   ...more,
 });
-const rules = { servedRepos: ['served'] };
+const rules = { servedRepos: ['served'], now: 0 };
 
 test('a damaged record never hides itself or the whole records around it', () => {
   const one = '{"time":"2026-01-01T00:00:00Z","detail":{"n":1,"body":"}\\"{"}}';
@@ -179,7 +179,7 @@ function tracker() {
     at = hour * HOUR;
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
-    const { firings } = sortAlerts(window, registry, sorting);
+    const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
     const steps = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
@@ -229,6 +229,42 @@ test('a check result that went missing never closes the issue that it raised', a
   assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
   assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
   assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
+});
+
+test('an alert with a known wait is not filed until its date, and its open issue is left as is', async () => {
+  const { issues, visit } = tracker();
+  const wait = { alerts: [{ wait_until: '1970-01-02', reason: 'old rows age out of the window' }] };
+  const waiting = indexRegistry([row('good', wait), row('bad', wait)]);
+  const log = [fired(1 * HOUR, 'good')];
+  assert.deepEqual(await visit(2, log), [['filed', 1]]); // filed before the wait was written
+  const body = issues[0]?.body;
+  log.push(fired(3 * HOUR, 'good'), fired(3 * HOUR, 'bad'), fired(46 * HOUR, 'good'), fired(46 * HOUR, 'bad'));
+  assert.deepEqual(await visit(4, log, {}, waiting), []);
+  assert.deepEqual(await visit(47, log, {}, waiting), []);
+  assert.equal(issues[0]?.body, body);
+  assert.equal(issues[0]?.state, 'open');
+  const [firing] = sortAlerts(log, waiting, { ...rules, now: 47 * HOUR }).firings;
+  assert.equal(firing?.outcome, 'waiting');
+  assert.match(String(firing?.reason), /1970-01-02.*old rows age out of the window/);
+  log.push(fired(48.5 * HOUR, 'good'), fired(48.5 * HOUR, 'bad'));
+  assert.deepEqual(await visit(49, log, {}, waiting), [
+    ['updated', 1],
+    ['filed', 2],
+  ]);
+});
+
+test('a wait more than 30 days ahead is refused, not a mute', () => {
+  const outcome = (wait: Json) =>
+    sortAlerts([fired(0, 'good')], indexRegistry([row('good', { alerts: [wait] })]), rules).firings.map((f) => [
+      f.outcome,
+      f.reason.includes('refused'),
+    ]);
+  const reason = 'a backfill ends';
+  assert.deepEqual(outcome({ wait_until: '1970-01-30', reason }), [['waiting', false]]); // ends 30 days on
+  assert.deepEqual(outcome({ wait_until: '1970-01-31', reason }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: '1970-01-30' }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: '1970-02-30', reason }), [['person', true]]);
+  assert.deepEqual(outcome({ wait_until: 'soon', reason, goes_to: 'incident' }), [['person', true]]);
 });
 
 test('a failing timer and its own failing check make one issue', async () => {

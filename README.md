@@ -1,6 +1,6 @@
 # alert-sorter
 
-Puts every alert in one of four places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from.
+Puts every alert in one of five places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from.
 
 | Outcome     | When                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -8,6 +8,7 @@ Puts every alert in one of four places by fixed rules, with no model. It only re
 | `incident`  | The registry row lists the alert, or the component's other alerts, with `goes_to: incident`                        |
 | `fix`       | Its repository takes drafted fixes, and its registry row has `source_paths` and `check`                            |
 | `person`    | Everything else, and what the row lists with `goes_to: person`; the reason says which                              |
+| `waiting`   | The registry row lists the alert with a `wait_until` that has not passed; the reason gives the date and why        |
 
 An alert is open until its sender clears it, or until it has been quiet for `quiet_hours`.
 
@@ -37,7 +38,7 @@ The second argument is the time just before the log was copied. The window of `q
 ```
 
 - `log` holds one folder for each UTC day in the last `quiet_hours`, named `dt=YYYY-MM-DD`, with JSON records: `{"time": "...", "detail": {...}}`. The run reads these `detail` fields: `origin`, `runtime`, `alert_class`, `source`, `identity_key`, `dedup_key`, `state`, `severity`, `severity_raw` and `body`.
-- `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`. Its optional `alerts` list names the alerts that are not repaired automatically: `name` (the alert's `alert_class`, or else its `source`; left out, all others; a name that no alert has does nothing), `goes_to` (`incident` or `person`) and `action`, the first step.
+- `registry` holds one YAML file per component, with `component_id`, `owning_repo`, `origin`, `source_paths` and `check`. Its optional `alerts` list names the alerts that are not repaired automatically: `name` (the alert's `alert_class`, or else its `source`; left out, all others; a name that no alert has does nothing), `goes_to` (`incident` or `person`) and `action`, the first step. An entry may instead be a known wait: `wait_until` (a UTC date, `YYYY-MM-DD`) and `reason` (required), for an alert whose cause is known and ends by a date, such as old data that ages out of a window. See below.
 - `watchers`, optional: for a unit that reports on other units, a pattern whose first group is the failed unit's name in the alert's `body`, such as `{"watchdog.service": "^failed: (.+\\.(?:service|timer))$"}`. The alert then belongs to the failed unit's component, or stays with the watcher when that unit has no row of its own. When that component also has an open alert of its own, the watcher's alert is the same fault: it joins that alert's item and issue, and the report marks it with `folded_from`.
 - `checks`, optional: a folder with the newest result of each check at `<check>/latest.json`, for checks that send no alert of their own. The run reads `check_id`, `component_id` (left out, the `check_id`), `status` (`ok`, `attention` or `error`), `ran_at`, `cadence_minutes`, `summary`, `findings` and `acknowledged_reason`. A bad result becomes the alert `check_failed`. A result older than two cadences becomes `check_overdue`, because a check that stopped can't say so; without a `cadence_minutes` only an unreadable `ran_at` makes it overdue. A bad result with an `acknowledged_reason` counts as information. An unreadable result is a `fix-alert`, and a folder without any check result fails the run. A component whose row is `retired` or `disabled` is left out.
 - `incidents`, optional: the incident record list, one JSON file: `{"generated_utc": "...", "rows": [...]}`. The run reads each row's `id`, `sev` (`SEV1` to `SEV4`), `state`, `summary` (else `title`), `url`, `age_days` and `age_limit_days`. Each row whose `state` is not `closed` becomes the alert `open incident` of the component `incident records`, with the row's `id` as its identity, and goes to `incident`: it has its own issue in the incident process, so it is never filed. `SEV1` and `SEV2` are `critical`, `SEV3` is `error` and `SEV4` is `warning`; any other `sev` is a `fix-alert`. The message gives the sev, the summary and the url, and says when `age_days` is past `age_limit_days`. A list that can't be read, has a row without an `id`, or was written more than `max_gap_hours` before the run's time is a `fix-alert` of its own, because an empty or old copy looks like good news. The run's line then gives `incident_records` as `null`, else the number of incidents read.
@@ -46,7 +47,21 @@ The second argument is the time just before the log was copied. The window of `q
 - `max_gap_hours`: the run fails when the window holds no test alert, or a longer time without one, because a silent or half-copied log looks like good news.
 - `issues`, optional: see below. Left out, nothing is filed.
 
-It prints one JSON line for the run; its outcome counts are conditions with an open alert. It exits 1 when it fails.
+It prints one JSON line for the run; its outcome counts, `waiting` among them, are conditions with an open alert. It exits 1 when it fails.
+
+## Known waits
+
+```yaml
+alerts:
+  - name: stale_rows
+    wait_until: "2027-01-05"
+    reason: rows from before the fix age out of the 7-day window
+```
+
+- The wait lasts through the end of `wait_until` in UTC: a run at or after 00:00 UTC the next day no longer sees the entry.
+- Until then an alert that the entry matches (by the same names as the others: the class, then the source, then the entry without a name) is `waiting`. It is never filed, and an issue it already has is neither updated nor closed by it: the issue is left as is, and closes as usual only once the alert has been quiet for `quiet_hours`.
+- A wait entry only waits: it has no `goes_to` or `action`, and any given are not used. After its date the alert is placed as if the entry were not there, so it can become a `fix` and be filed.
+- A wait that ends more than 30 days after the run's time, has no `reason`, or has no real date is refused, so that a wait can't become a mute: the alert is a `person`, and its reason says the wait was refused and why.
 
 ## Issues
 
