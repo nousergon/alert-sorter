@@ -136,9 +136,14 @@ export async function run(config: Config, now: number): Promise<Json> {
       })
     : { steps: [], live: new Map<string, string>() };
   const events = eventRows(observed);
-  const faults = faultRows(firings, observed, live, now - quiet);
+  const faults = faultRows(observed, live);
   // A failed write fails the run: a catalog that silently stops looks like a quiet fleet.
-  if (config.catalog) writeCatalog(config.catalog, events, faults);
+  const window = {
+    run_id: runId,
+    run_at: new Date(now).toISOString(),
+    window_start: new Date(now - quiet).toISOString(),
+  };
+  if (config.catalog) writeCatalog(config.catalog, window, events, faults);
   const conditions = summarize(firings);
   const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome && c.open > 0).length;
   const summary = {

@@ -1,5 +1,5 @@
 -- The alert catalog: every alert and error event, and the fault episodes they belong to. PostgreSQL 15 or later (MERGE).
--- Run from the folder that holds one run's events.ndjson and faults.ndjson, as the alert sorter wrote them:
+-- Run from the folder that holds one run's events.ndjson, faults.ndjson and run.json, as the alert sorter wrote them:
 --   psql -X -v ON_ERROR_STOP=1 -v run=<the run's folder name> -f catalog.sql
 -- Loading a run twice changes nothing: rows are keyed, and a run already in alerts.load is skipped.
 \set ON_ERROR_STOP on
@@ -73,44 +73,65 @@ SELECT EXISTS (SELECT 1 FROM alerts.load WHERE run = :'run') AS loaded \gset
 -- Whole lines: the CSV quote and delimiter are control characters, which JSON never leaves unescaped.
 CREATE TEMP TABLE staged_fault (doc jsonb) ON COMMIT DROP;
 CREATE TEMP TABLE staged_event (doc jsonb) ON COMMIT DROP;
+CREATE TEMP TABLE staged_run (doc jsonb) ON COMMIT DROP;
 \copy staged_fault (doc) FROM 'faults.ndjson' WITH (FORMAT csv, QUOTE E'\x01', DELIMITER E'\x02')
 \copy staged_event (doc) FROM 'events.ndjson' WITH (FORMAT csv, QUOTE E'\x01', DELIMITER E'\x02')
+\copy staged_run (doc) FROM 'run.json' WITH (FORMAT csv, QUOTE E'\x01', DELIMITER E'\x02')
 
+-- The run's window comes from run.json, so a run that saw no fault still closes the ones gone quiet.
+DO $$ BEGIN
+  IF (SELECT count(*) <> 1 OR bool_or(doc ->> 'window_start' IS NULL) FROM staged_run) THEN
+    RAISE EXCEPTION 'run.json holds no window_start';
+  END IF;
+END $$;
+CREATE TEMP TABLE run_window ON COMMIT DROP AS SELECT (doc ->> 'window_start')::timestamptz AS window_start FROM staged_run;
+
+-- Each episode this run saw, oldest first per fault: an alarm that clears and fires again in the window is two.
 CREATE TEMP TABLE seen ON COMMIT DROP AS
-SELECT DISTINCT ON (r.component, r.condition) r.component, r.condition, r.opened_at, r.last_seen_at, r.state,
-  r.treatment, r.work_link, r.wait_until, r.closed_at, r.close_reason
-FROM staged_fault, jsonb_populate_record(NULL::alerts.fault, doc) r
-ORDER BY r.component, r.condition, r.last_seen_at DESC;
+SELECT r.component, r.condition, r.opened_at, r.last_seen_at, r.state, r.treatment, r.work_link, r.wait_until,
+  r.closed_at, r.close_reason, row_number() OVER (PARTITION BY r.component, r.condition ORDER BY r.opened_at) AS nth
+FROM staged_fault, jsonb_populate_record(NULL::alerts.fault, doc) r;
 
 -- The sorter's window is its quiet time. An open episode last seen before the window has been quiet that long, unless
 -- this run still sees the fault from before the window (a check whose bad result is old). It closes first, so a record
 -- in the window opens a new episode.
-WITH run AS (SELECT max((doc ->> 'window_start')::timestamptz) AS window_start FROM staged_fault),
-closed AS (
-  UPDATE alerts.fault f SET state = 'closed', closed_at = run.window_start, close_reason = 'quiet'
-  FROM run
-  WHERE f.state = 'open' AND f.last_seen_at < run.window_start
-    AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.component = f.component AND s.condition = f.condition AND s.opened_at < run.window_start)
+WITH closed AS (
+  UPDATE alerts.fault f SET state = 'closed', closed_at = w.window_start, close_reason = 'quiet'
+  FROM run_window w
+  WHERE f.state = 'open' AND f.last_seen_at < w.window_start
+    AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.component = f.component AND s.condition = f.condition AND s.opened_at < w.window_start)
   RETURNING 1
 )
 SELECT count(*) AS closed FROM closed \gset
 
--- Each fault this run saw joins its open episode. With none open, it opens a new one, unless it is only a newer copy
--- of the last episode: nothing seen after that one's last record.
-MERGE INTO alerts.fault f
-USING (
-  SELECT s.*, (SELECT max(p.last_seen_at) FROM alerts.fault p WHERE p.component = s.component AND p.condition = s.condition) AS before,
-    (SELECT max(p.closed_at) FROM alerts.fault p WHERE p.component = s.component AND p.condition = s.condition) AS closed_before
-  FROM seen s
-) s
-ON f.component = s.component AND f.condition = s.condition AND f.state = 'open'
-WHEN MATCHED AND s.last_seen_at >= f.last_seen_at THEN UPDATE SET
-  last_seen_at = s.last_seen_at, state = s.state, treatment = s.treatment, work_link = s.work_link,
-  wait_until = s.wait_until, closed_at = s.closed_at, close_reason = s.close_reason
-WHEN NOT MATCHED AND s.last_seen_at > coalesce(s.before, '-infinity') THEN
-  INSERT (component, condition, state, treatment, opened_at, last_seen_at, wait_until, work_link, closed_at, close_reason)
-  VALUES (s.component, s.condition, s.state, s.treatment, greatest(s.opened_at, s.closed_before), s.last_seen_at,
-    s.wait_until, s.work_link, s.closed_at, s.close_reason);
+-- Each episode this run saw joins the stored episode it overlaps: the latest one of its fault that opened by its last
+-- record and was still open at its start. With none, it opens a new one, unless it is only a copy of an older episode:
+-- nothing in it after the fault's last stored record. Episodes go in their order, so the first closes before the next opens.
+DO $$
+DECLARE
+  n bigint;
+BEGIN
+  FOR n IN SELECT DISTINCT nth FROM seen ORDER BY nth LOOP
+    MERGE INTO alerts.fault f
+    USING (
+      SELECT s.*,
+        (SELECT p.fault_id FROM alerts.fault p WHERE p.component = s.component AND p.condition = s.condition
+           AND p.opened_at <= s.last_seen_at AND (p.state = 'open' OR p.closed_at >= s.opened_at)
+         ORDER BY p.opened_at DESC LIMIT 1) AS episode,
+        (SELECT max(p.last_seen_at) FROM alerts.fault p WHERE p.component = s.component AND p.condition = s.condition) AS before,
+        (SELECT max(p.closed_at) FROM alerts.fault p WHERE p.component = s.component AND p.condition = s.condition) AS closed_before
+      FROM seen s WHERE s.nth = n
+    ) s
+    ON f.fault_id = s.episode
+    WHEN MATCHED AND s.last_seen_at >= f.last_seen_at THEN UPDATE SET
+      last_seen_at = s.last_seen_at, state = s.state, treatment = s.treatment, work_link = s.work_link,
+      wait_until = s.wait_until, closed_at = s.closed_at, close_reason = s.close_reason
+    WHEN NOT MATCHED AND s.episode IS NULL AND s.last_seen_at > coalesce(s.before, '-infinity') THEN
+      INSERT (component, condition, state, treatment, opened_at, last_seen_at, wait_until, work_link, closed_at, close_reason)
+      VALUES (s.component, s.condition, s.state, s.treatment, greatest(s.opened_at, s.closed_before), s.last_seen_at,
+        s.wait_until, s.work_link, s.closed_at, s.close_reason);
+  END LOOP;
+END $$;
 
 -- Each new event belongs to its fault's episode that had opened by its time, or else to the fault's first episode.
 CREATE TEMP TABLE new_event ON COMMIT DROP AS

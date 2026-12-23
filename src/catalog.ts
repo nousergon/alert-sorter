@@ -22,7 +22,7 @@ export interface EventRow {
   fault: string | null;
 }
 
-/** What this run knows of one fault's episode. The loader gives it its `fault_id` and counts its events. */
+/** What this run knows of one episode of a fault. The loader gives it its `fault_id` and counts its events. */
 export interface FaultRow {
   component: string;
   condition: string;
@@ -35,7 +35,12 @@ export interface FaultRow {
   wait_until: string | null;
   closed_at: string | null;
   close_reason: string | null;
-  /** Not a column: the start of the run's window. An open fault last seen before it has gone quiet. */
+}
+
+/** run.json: what the run read, whether or not it saw a fault. An open episode last seen before the window has gone quiet. */
+export interface RunRow {
+  run_id: string;
+  run_at: string;
   window_start: string;
 }
 
@@ -86,50 +91,70 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
 }
 
 /**
- * One row per component and condition. `links` holds the open issue of each fault that has one. A fault goes
- * where its treatment says: an issue, the incident's own page, or a wait with a date; `person` and `fix-alert`
- * have no destination yet.
+ * One row per episode of each component and condition in the window. An episode opens with a record while none of the
+ * fault's alerts is open, and closes when its last open alert is cleared, so an alarm that clears and fires again is
+ * two. A fault goes where its treatment says: an issue, the incident's own page, or a wait with a date; `person` and
+ * `fix-alert` have no destination yet. `links` holds the open issue of each fault that has one.
  */
-export function faultRows(
-  firings: readonly Firing[],
-  observed: readonly Observed[],
-  links: ReadonlyMap<string, string>,
-  windowStart: number,
-): FaultRow[] {
-  const incidentLinks = new Map<string, string>();
-  // An episode opens with its oldest record: an alarm still firing was seen at its change, before the window.
-  const oldest = new Map<string, number>();
-  for (const { record, firing } of observed) {
-    if (!firing) continue;
-    const key = faultKey(firing);
-    if (record.seen?.link) incidentLinks.set(key, record.seen.link);
-    const at = record.seen?.at ?? record.at;
-    oldest.set(key, Math.min(at, oldest.get(key) ?? at));
+export function faultRows(observed: readonly Observed[], links: ReadonlyMap<string, string>): FaultRow[] {
+  const rows: FaultRow[] = [];
+  for (const [key, records] of Map.groupBy(
+    observed.filter((o) => o.firing),
+    (o) => faultKey(o.firing as Firing),
+  )) {
+    const episodes: {
+      opened: number;
+      last: number;
+      closed?: number;
+      firings: Set<Firing>;
+      link?: string | undefined;
+    }[] = [];
+    const open = new Set<string>();
+    let current: (typeof episodes)[number] | undefined;
+    // Records come oldest first, as the sorter read them.
+    for (const { record, firing } of records) {
+      const { instance } = firing as Firing;
+      if (record.detail.state === 'cleared') {
+        if (current && open.delete(instance) && open.size === 0) {
+          current.closed = record.at;
+          current = undefined;
+        }
+        continue;
+      }
+      // It opens with its oldest record: an alarm still firing was seen at its change, before the window.
+      const seenAt = record.seen?.at ?? record.at;
+      if (!current) {
+        current = { opened: seenAt, last: record.at, firings: new Set() };
+        episodes.push(current);
+      }
+      open.add(instance);
+      current.opened = Math.min(current.opened, seenAt);
+      current.last = Math.max(current.last, record.at);
+      current.firings.add(firing as Firing);
+      current.link ??= record.seen?.link;
+    }
+    for (const episode of episodes) {
+      const [first] = episode.firings;
+      if (!first) continue;
+      const firings = [...episode.firings];
+      const treatment = PRECEDENCE.find((o) => firings.some((f) => f.outcome === o)) ?? 'person';
+      const waits = firings.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
+      const workLink = treatment === 'fix' ? links.get(key) : treatment === 'incident' ? episode.link : undefined;
+      rows.push({
+        component: first.component,
+        condition: first.condition,
+        opened_at: iso(episode.opened),
+        last_seen_at: iso(episode.last),
+        state: episode.closed === undefined ? 'open' : 'closed',
+        treatment,
+        work_link: workLink ?? null,
+        wait_until: treatment === 'waiting' ? (waits.sort().at(-1) ?? null) : null,
+        closed_at: episode.closed === undefined ? null : iso(episode.closed),
+        close_reason: episode.closed === undefined ? null : 'cleared',
+      });
+    }
   }
-  return [...Map.groupBy(firings, faultKey)].flatMap(([key, group]) => {
-    const [first] = group;
-    if (!first) return [];
-    const open = group.filter((f) => f.clearedAt === undefined);
-    const deciding = open.length ? open : group;
-    const outcome = PRECEDENCE.find((o) => deciding.some((f) => f.outcome === o)) ?? 'person';
-    const waits = deciding.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
-    const workLink = outcome === 'fix' ? links.get(key) : outcome === 'incident' ? incidentLinks.get(key) : undefined;
-    const firstAt = Math.min(...group.map((f) => f.firstAt));
-    const closedAt = open.length ? undefined : Math.max(...group.map((f) => f.clearedAt ?? 0));
-    return {
-      component: first.component,
-      condition: first.condition,
-      opened_at: iso(Math.min(firstAt, oldest.get(key) ?? firstAt)),
-      last_seen_at: iso(Math.max(...group.map((f) => f.lastAt))),
-      state: open.length ? 'open' : 'closed',
-      treatment: outcome,
-      work_link: workLink ?? null,
-      wait_until: outcome === 'waiting' ? (waits.sort().at(-1) ?? null) : null,
-      closed_at: closedAt === undefined ? null : iso(closedAt),
-      close_reason: closedAt === undefined ? null : 'cleared',
-      window_start: iso(windowStart),
-    };
-  });
+  return rows;
 }
 
 /** Open faults whose treatment has no live destination: no issue, no incident page, and no wait. */
@@ -137,11 +162,17 @@ export const undelivered = (faults: readonly FaultRow[]): number =>
   faults.filter((f) => f.state === 'open' && f.treatment !== 'waiting' && !f.work_link).length;
 
 /** Each file is written whole, so a reader never sees half of one. */
-export function writeCatalog(folder: string, events: readonly EventRow[], faults: readonly FaultRow[]): void {
+export function writeCatalog(
+  folder: string,
+  run: RunRow,
+  events: readonly EventRow[],
+  faults: readonly FaultRow[],
+): void {
   mkdirSync(folder, { recursive: true });
   for (const [name, rows] of [
     ['faults.ndjson', faults],
     ['events.ndjson', events],
+    ['run.json', [run]],
   ] as const) {
     const path = join(folder, name);
     writeFileSync(`${path}.new`, rows.map((row) => `${JSON.stringify(row)}\n`).join(''));

@@ -184,13 +184,13 @@ test('an open fault with no live destination is counted as undelivered, and a dr
     },
     ...(unit === 'broken' && { seen: { source: 'incidents', id: 'INC-1:open', link: 'https://example.org/INC-1' } }),
   });
-  const { firings, observed } = sortAlerts(
+  const { observed } = sortAlerts(
     ['fixable', 'asks', 'waits', 'broken'].map((unit) => fired(unit)),
     registry,
     rules,
   );
   const issue = new Map([[JSON.stringify(['fixable', 'job_failed']), 'https://example.org/issues/1']]);
-  const faults = faultRows(firings, observed, issue, FROM);
+  const faults = faultRows(observed, issue);
   assert.deepEqual(
     faults.map((f) => [f.component, f.treatment, f.work_link, f.wait_until]),
     [
@@ -201,7 +201,7 @@ test('an open fault with no live destination is counted as undelivered, and a dr
     ],
   );
   assert.equal(undelivered(faults), 1);
-  assert.equal(undelivered(faultRows(firings, observed, new Map(), FROM)), 2);
+  assert.equal(undelivered(faultRows(observed, new Map())), 2);
 });
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.
@@ -217,15 +217,16 @@ function database() {
   psql(tmpdir(), '-c', 'DROP SCHEMA IF EXISTS alerts CASCADE');
   const sql = join(import.meta.dirname, '..', 'sql', 'catalog.sql');
   return {
-    load: (run: string, events: EventRow[], faults: FaultRow[]) => {
+    /** One run's files, as the sorter writes them, for a window that starts at `from`. */
+    load: (run: string, from: number, events: EventRow[], faults: FaultRow[]) => {
       const dir = folder();
-      writeCatalog(dir, events, faults);
+      writeCatalog(dir, { run_id: run, run_at: iso(from + 24 * HOUR), window_start: iso(from) }, events, faults);
       return psql(dir, '-v', `run=${run}`, '-f', sql);
     },
     query: (statement: string) => psql(tmpdir(), '-At', '-c', statement),
   };
 }
-/** A fault as a run sees it: its records from `from` to `to`, in a window that starts `window` before the run. */
+/** A fault's episode as a run sees it: its records from `from` to `to`. */
 const fault = (condition: string, from: number, to = from, more: Partial<FaultRow> = {}): FaultRow => ({
   component: 'job',
   condition,
@@ -237,7 +238,6 @@ const fault = (condition: string, from: number, to = from, more: Partial<FaultRo
   wait_until: null,
   closed_at: null,
   close_reason: null,
-  window_start: iso(to - 2 * HOUR),
   ...more,
 });
 const event = (id: string, condition: string | null, at: number): EventRow => ({
@@ -261,10 +261,15 @@ test(
     const { load, query } = database();
     const now = Date.now();
     const first = [event('a', 'job_failed', now - 2 * HOUR), event('old', 'job_failed', now - 91 * 24 * HOUR)];
-    const out = load('run-1', [...first, event('info', null, now - HOUR)], [fault('job_failed', now - 2 * HOUR)]);
+    const out = load(
+      'run-1',
+      now - 4 * HOUR,
+      [...first, event('info', null, now - HOUR)],
+      [fault('job_failed', now - 2 * HOUR)],
+    );
     assert.match(out, /"events_new" : 2/);
-    assert.match(load('run-1', first, [fault('job_failed', now - 2 * HOUR)]), /already loaded/);
-    load('run-2', first, [fault('job_failed', now - 2 * HOUR)]);
+    assert.match(load('run-1', now - 4 * HOUR, first, [fault('job_failed', now - 2 * HOUR)]), /already loaded/);
+    load('run-2', now - 4 * HOUR, first, [fault('job_failed', now - 2 * HOUR)]);
     assert.equal(
       query(
         "SELECT state, event_count, (SELECT count(*) FROM alerts.event), (SELECT text FROM alerts.event WHERE source_id = 'a') FROM alerts.fault",
@@ -272,7 +277,7 @@ test(
       'open|1|2|it said "no"\\ \u0001 and\nthen',
     );
     assert.equal(query("SELECT fault_id IS NULL FROM alerts.event WHERE source_id = 'info'"), 't');
-    load('run-3', [event('b', 'disk', now)], [fault('disk', now, now, { window_start: iso(now - HOUR) })]);
+    load('run-3', now - HOUR, [event('b', 'disk', now)], [fault('disk', now)]);
     assert.equal(
       query('SELECT condition, state, close_reason FROM alerts.fault ORDER BY 1'),
       'disk|open|\njob_failed|closed|quiet',
@@ -287,19 +292,20 @@ test(
     const { load, query } = database();
     const t = Date.now() - 20 * HOUR;
     // Episode 1: fires, then is cleared. A later copy of the same window opens nothing.
-    load('r1', [event('e1', 'job_failed', t)], [fault('job_failed', t)]);
+    load('r1', t - 2 * HOUR, [event('e1', 'job_failed', t)], [fault('job_failed', t)]);
     const cleared = { state: 'closed' as const, closed_at: iso(t + HOUR), close_reason: 'cleared' };
-    load('r2', [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
-    load('r3', [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
-    // Episode 2: fires again after its clear, in the same window; the sorter sees one firing from the first record.
+    load('r2', t - 2 * HOUR, [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
+    load('r3', t - 2 * HOUR, [event('e1', 'job_failed', t)], [fault('job_failed', t, t, cleared)]);
+    // Episode 2: fires again after its clear, in the same window, which the run writes as two episodes.
     load(
       'r4',
+      t,
       [event('e1', 'job_failed', t), event('e2', 'job_failed', t + 2 * HOUR)],
-      [fault('job_failed', t, t + 2 * HOUR)],
+      [fault('job_failed', t, t, cleared), fault('job_failed', t + 2 * HOUR)],
     );
     // Episode 2 goes quiet; episode 3 starts with a record in a later window.
-    load('r5', [], [fault('other', t + 6 * HOUR, t + 6 * HOUR, { window_start: iso(t + 5 * HOUR) })]);
-    load('r6', [event('e3', 'job_failed', t + 7 * HOUR)], [fault('job_failed', t + 7 * HOUR)]);
+    load('r5', t + 5 * HOUR, [], []);
+    load('r6', t + 5 * HOUR, [event('e3', 'job_failed', t + 7 * HOUR)], [fault('job_failed', t + 7 * HOUR)]);
     assert.equal(
       query(
         "SELECT state, coalesce(close_reason, ''), event_count FROM alerts.fault WHERE condition = 'job_failed' ORDER BY fault_id",
@@ -323,7 +329,7 @@ test('the catalog rows name only columns of their tables', () => {
         /^ {2}([a-z_]+) /gm,
       ),
     ].map(([, name]) => name);
-  const { firings, observed } = sortAlerts(
+  const { observed } = sortAlerts(
     [
       {
         at: NOW,
@@ -335,14 +341,14 @@ test('the catalog rows name only columns of their tables', () => {
     rules,
   );
   const [event] = eventRows(observed);
-  const [fault] = faultRows(firings, observed, new Map(), FROM);
+  const [fault] = faultRows(observed, new Map());
   assert.deepEqual(
     Object.keys(event ?? {}).filter((key) => !columns('event').includes(key)),
     ['fault'],
   );
   assert.deepEqual(
     Object.keys(fault ?? {}).filter((key) => !columns('fault').includes(key)),
-    ['window_start'],
+    [],
   );
 });
 
@@ -393,6 +399,55 @@ test('a run writes the catalog of every source it read and says how much is unde
     rows('faults.ndjson').map((f) => [f.component, f.treatment, f.state]),
     [['job', 'person', 'open']],
   );
+  assert.deepEqual(rows('run.json'), [
+    { run_id: `alert-sorter:${iso(NOW)}`, run_at: iso(NOW), window_start: iso(NOW - 6 * HOUR) },
+  ]);
   writeFileSync(join(dir, 'blocked'), '');
   await assert.rejects(run(parseConfig(JSON.stringify({ ...settings, catalog: join(dir, 'blocked') })), NOW));
+});
+
+test('a run that saw no fault still closes a fault gone quiet', needsDatabase, () => {
+  const { load, query } = database();
+  const t = Date.now() - 30 * HOUR;
+  load('r1', t - 2 * HOUR, [event('e1', 'job_failed', t)], [fault('job_failed', t)]);
+  // The next run's window starts after that record, and it saw nothing at all.
+  load('r2', t + HOUR, [], []);
+  assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|quiet');
+  assert.equal(query("SELECT closed FROM alerts.load WHERE run = 'r2'"), '1');
+});
+
+test('an alarm that clears and fires again in one window is two episodes', needsDatabase, () => {
+  // Near the clock: the loader keeps no event older than 90 days.
+  const now = Date.now();
+  const at = (h: number) => now - 20 * HOUR + h * HOUR;
+  const history = alarmFile({
+    MetricAlarms: [{ AlarmName: 'deploy-missing', StateValue: 'ALARM', StateTransitionedTimestamp: iso(at(3)) }],
+    AlarmHistoryItems: [
+      change('deploy-missing', at(0), 'ALARM'),
+      change('deploy-missing', at(1), 'OK'),
+      change('deploy-missing', at(3), 'ALARM'),
+    ],
+  });
+  const registry = indexRegistry([row('deploy', { alert_channel: 'cloudwatch-alarm:deploy-missing' })]);
+  const { observed } = sortAlerts(readAlarms(history, now - 24 * HOUR, now), registry, { ...rules, now });
+  const faults = faultRows(observed, new Map());
+  assert.deepEqual(
+    faults.map((f) => [f.opened_at, f.state, f.closed_at]),
+    [
+      [iso(at(0)), 'closed', iso(at(1))],
+      [iso(at(3)), 'open', null],
+    ],
+  );
+  const { load, query } = database();
+  load('r1', now - 24 * HOUR, eventRows(observed), faults);
+  assert.equal(
+    query(
+      "SELECT f.state, string_agg(e.seen_at::text, ',' ORDER BY e.seen_at) FROM alerts.fault f JOIN alerts.event e USING (fault_id) GROUP BY f.fault_id, f.state ORDER BY f.fault_id",
+    )
+      .split('\n')
+      .map((line) => line.split('|')[0])
+      .join(','),
+    'closed,open',
+  );
+  assert.equal(query('SELECT count(*) FROM alerts.event GROUP BY fault_id ORDER BY fault_id'), '2\n1');
 });
