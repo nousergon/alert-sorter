@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto';
 import { type AlertRecord, type Json, text } from './log.ts';
-import { type Component, type Registry, rowsOf, runtimeKey } from './registry.ts';
+import { type Component, type Registry, rowsOf, runtimeKey, type Wait } from './registry.ts';
 
-export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person';
+export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person' | 'waiting';
 
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
   readonly servedRepos: readonly string[];
   /** For a unit that watches others: how to find the failed unit's name in an alert's body. */
   readonly watchers?: Readonly<Record<string, RegExp>>;
+  /** The run's time, which a known wait is measured from. */
+  readonly now: number;
 }
 
 /** One firing of one condition. */
@@ -116,9 +118,26 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
 
 function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
+  // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
   const exception = [...names.filter(Boolean), ''].flatMap((name) =>
-    component.exceptions.filter((entry) => entry.name === name),
+    component.exceptions.filter((entry) => entry.name === name && !(entry.wait && rules.now >= waitEnd(entry.wait))),
   )[0];
+  if (exception?.wait) {
+    const { until, reason } = exception.wait;
+    const end = waitEnd(exception.wait);
+    // A wait without an end in sight would be a mute, so it is refused and the alert goes to a person.
+    if (Number.isNaN(end))
+      return {
+        outcome: 'person',
+        reason: 'its registry row has a wait that is refused: wait_until needs a YYYY-MM-DD date and a reason',
+      };
+    if (end - rules.now > MAX_WAIT)
+      return {
+        outcome: 'person',
+        reason: `its registry row has a wait that is refused: ${until} is more than 30 days after this run`,
+      };
+    return { outcome: 'waiting', reason: `a known wait until the end of ${until} (UTC): ${reason}` };
+  }
   if (exception)
     return {
       outcome: exception.outcome,
@@ -133,6 +152,16 @@ function place(component: Component, names: readonly string[], rules: Rules): { 
   return missing.length
     ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}` }
     : { outcome: 'fix', reason: 'served repository with source_paths and check' };
+}
+
+const DAY = 86_400_000;
+const MAX_WAIT = 30 * DAY;
+
+/** When a wait ends: 00:00 UTC on the day after its date. NaN without a real date or a reason. */
+function waitEnd({ until, reason }: Wait): number {
+  const start = Date.parse(`${until}T00:00:00Z`);
+  const real = /^\d{4}-\d{2}-\d{2}$/.test(until) && new Date(start || 0).toISOString().startsWith(until);
+  return real && reason ? start + DAY : Number.NaN;
 }
 
 /** The report: one row per component, condition and outcome, with every alert in it. */
