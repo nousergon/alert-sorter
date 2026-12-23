@@ -9,7 +9,7 @@ One row per module. A new module adds its row.
 | `src/checks.ts`   | Turning a bad or overdue check result into an alert record                                |
 | `src/registry.ts` | Which component sent a record                                                             |
 | `src/sort.ts`     | The rules that give each alert one outcome, and what the report gets                      |
-| `src/issues.ts`   | One GitHub issue for each component and condition whose fix can be drafted                |
+| `src/issues.ts`   | One GitHub issue for each component, condition and outcome: a drafted fix or a person     |
 
 ## What it leaves to others
 

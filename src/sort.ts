@@ -18,6 +18,8 @@ export interface Firing {
   readonly instance: string;
   outcome: Outcome;
   reason: string;
+  /** The first step that the registry row gives for this alert, or ''. */
+  readonly action: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
   readonly check: string;
@@ -79,7 +81,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       condition: condition || 'unnamed',
       instance,
       ...(fault || !component
-        ? { outcome: 'fix-alert' as const, reason: fault }
+        ? { outcome: 'fix-alert' as const, reason: fault, action: '' }
         : place(component, [text(detail.alert_class), text(detail.source)], rules)),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
@@ -114,7 +116,11 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
   return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
-function place(component: Component, names: readonly string[], rules: Rules): { outcome: Outcome; reason: string } {
+function place(
+  component: Component,
+  names: readonly string[],
+  rules: Rules,
+): { outcome: Outcome; reason: string; action: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
   const exception = [...names.filter(Boolean), ''].flatMap((name) =>
     component.exceptions.filter((entry) => entry.name === name),
@@ -122,17 +128,19 @@ function place(component: Component, names: readonly string[], rules: Rules): { 
   if (exception)
     return {
       outcome: exception.outcome,
-      reason: `its registry row says: ${exception.action || 'no first step given'}`,
+      reason: `its registry row lists it with goes_to: ${exception.outcome}`,
+      action: exception.action,
     };
   if (!rules.servedRepos.includes(component.repo))
     return {
       outcome: 'person',
       reason: `fixes are not drafted for ${component.repo || 'a row without owning_repo'}`,
+      action: '',
     };
   const missing = [component.sourcePaths.length === 0 && 'source_paths', !component.check && 'check'].filter(Boolean);
   return missing.length
-    ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}` }
-    : { outcome: 'fix', reason: 'served repository with source_paths and check' };
+    ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}`, action: '' }
+    : { outcome: 'fix', reason: 'served repository with source_paths and check', action: '' };
 }
 
 /** The report: one row per component, condition and outcome, with every alert in it. */
@@ -152,6 +160,7 @@ export function summarize(firings: readonly Firing[]) {
         instance: f.instance,
         open: f.clearedAt === undefined,
         reason: f.reason,
+        ...(f.action && { action: f.action }),
         severity: f.severity || 'unknown',
         records: f.count,
         first_at: new Date(f.firstAt).toISOString(),

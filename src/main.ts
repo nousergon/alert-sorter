@@ -36,9 +36,16 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   served_repos: 'list',
   watchers: 'patterns',
   checks: 'string',
-  issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
+  issues: {
+    tracker: 'string',
+    labels: 'list',
+    person_labels: 'list',
+    max_new: 'number',
+    max_files: 'number',
+    dry_run: 'boolean',
+  },
 };
-const OPTIONAL = ['watchers', 'checks', 'issues'];
+const OPTIONAL = ['watchers', 'checks', 'issues', 'person_labels'];
 
 function isPattern(value: unknown): boolean {
   try {
