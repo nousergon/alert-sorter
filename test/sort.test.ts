@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
+import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
 import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
@@ -311,6 +312,64 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
   assert.equal(firings[0]?.message, '1 of 2 ok\ndisk: full');
 });
 
+const incidentList = (generated: number, rows: Json[]) =>
+  JSON.stringify({ generated_utc: new Date(generated).toISOString(), rows });
+const incident = (id: string, sev: string, more: Json = {}) => ({
+  id,
+  sev,
+  state: 'open',
+  summary: 'job failed twice',
+  url: `https://example.org/issues/${id}`,
+  age_days: 1,
+  age_limit_days: 14,
+  ...more,
+});
+
+test('an incident list that is stale, torn or missing is reported, never read as no incidents', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-incidents-'));
+  const now = 100 * HOUR;
+  const outcomes = (content?: string) => {
+    const path = join(folder, 'incidents.json');
+    if (content === undefined) rmSync(path, { force: true });
+    else writeFileSync(path, content);
+    const { alerts } = readIncidents(path, now, 7 * HOUR);
+    const registry = new Map([...indexRegistry([row('good')]), INCIDENT_ROW]);
+    return sortAlerts(alerts, registry, rules).firings.map((f) => [f.condition, f.outcome]);
+  };
+  assert.deepEqual(outcomes(incidentList(now - 8 * HOUR, [])), [['stale incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes('{"generated_utc":'), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(incidentList(now, [{ sev: 'SEV1' }])), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(), [['unreadable incident records', 'fix-alert']]);
+  assert.deepEqual(outcomes(incidentList(now - 6 * HOUR, [])), []);
+});
+
+test('an open incident goes to the incident process and never gets a drafted issue', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-incidents-'));
+  const path = join(folder, 'incidents.json');
+  const rows = [
+    incident('example-I1', 'SEV2', { age_days: 15 }),
+    incident('example-I2', 'SEV4', { state: 'closed' }),
+    incident('example-I3', 'SEV9'),
+  ];
+  writeFileSync(path, incidentList(HOUR, rows));
+  const { alerts, open } = readIncidents(path, HOUR, 7 * HOUR);
+  assert.equal(open, 2);
+  const registry = new Map([...indexRegistry([row('good')]), INCIDENT_ROW]);
+  const { firings } = sortAlerts(alerts, registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.instance, f.outcome, f.severity]),
+    [
+      ['example-I1', 'incident', 'critical'],
+      ['example-I3', 'fix-alert', ''],
+    ],
+  );
+  assert.equal(
+    firings[0]?.message,
+    'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
+  );
+  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
+});
+
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
@@ -345,6 +404,14 @@ test('a run fails without proof that the log was written, on a refused issue or 
     ['fix', 'job failed'],
     ['fix-alert', 'dt=2026-01-01/a holds text that is no readable record'],
   ]);
+
+  writeFileSync(join(folder, 'incidents.json'), incidentList(now, [incident('example-I1', 'SEV3')]));
+  const withIncidents = await run(
+    parseConfig(JSON.stringify({ ...settings, incidents: join(folder, 'incidents.json') })),
+    now,
+  );
+  assert.deepEqual([withIncidents.incident_records, withIncidents.incident], [1, 1]);
+  assert.equal('incident_records' in summary, false);
 
   await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
   assert.equal(existsSync(settings.report), false);

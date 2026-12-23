@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readChecks } from './checks.ts';
+import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { readRegistry } from './registry.ts';
@@ -21,6 +22,8 @@ interface Config {
   watchers?: Record<string, string>;
   /** Left out: only the log is read. */
   checks?: string;
+  /** The incident record list. Left out: not read. */
+  incidents?: string;
   /** Left out: report only. */
   issues?: IssueConfig;
 }
@@ -36,9 +39,10 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   served_repos: 'list',
   watchers: 'patterns',
   checks: 'string',
+  incidents: 'string',
   issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
 };
-const OPTIONAL = ['watchers', 'checks', 'issues'];
+const OPTIONAL = ['watchers', 'checks', 'incidents', 'issues'];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -87,11 +91,15 @@ export async function run(config: Config, now: number): Promise<Json> {
   const times = [now - quiet, ...probes, now];
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
-  const { registry, switchedOff } = readRegistry(config.registry);
+  const { registry: rows, switchedOff } = readRegistry(config.registry);
+  const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
     ? readChecks(config.checks, switchedOff, now)
     : { alerts: [], settled: new Set<string>() };
-  const { firings, informational } = sortAlerts([...records, ...checks.alerts], registry, {
+  const incidents = config.incidents
+    ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
+    : { alerts: [], open: undefined };
+  const { firings, informational } = sortAlerts([...records, ...checks.alerts, ...incidents.alerts], registry, {
     servedRepos: config.served_repos,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
@@ -114,6 +122,8 @@ export async function run(config: Config, now: number): Promise<Json> {
     records: records.length,
     unreadable,
     checks: checks.alerts.length,
+    // null: the list could not be read, which is not the same as no incident.
+    ...(config.incidents && { incident_records: incidents.open ?? null }),
     informational,
     alerts: firings.length,
     open: firings.filter((f) => f.clearedAt === undefined).length,
