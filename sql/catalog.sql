@@ -94,15 +94,23 @@ FROM staged_fault, jsonb_populate_record(NULL::alerts.fault, doc) r;
 
 -- Every clear the run saw, also of an alert whose firing was before the window: it closes the stored open episode it
 -- comes after, unless this run saw the fault fire again before the clear (then the clear ended only one of its alerts).
+-- A clear with no condition is a check's result in time: it ends each finding condition of that check it no longer
+-- raises, found by its events' identity `<condition>:<check>:<condition>@` (the sorter's tagged()).
 WITH clear AS (
-  SELECT c.component, c.condition, max(c.cleared_at) AS cleared_at
-  FROM staged_run, jsonb_to_recordset(coalesce(doc -> 'clears', '[]')) AS c (component text, condition text, cleared_at timestamptz)
-  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.component = c.component AND s.condition = c.condition AND s.opened_at < c.cleared_at)
-  GROUP BY c.component, c.condition
+  SELECT f.fault_id, max(c.cleared_at) AS cleared_at
+  FROM staged_run,
+    jsonb_to_recordset(coalesce(doc -> 'clears', '[]'))
+      AS c (component text, condition text, cleared_at timestamptz, "check" text, raised text[]),
+    alerts.fault f
+  WHERE f.state = 'open' AND f.component = c.component AND c.cleared_at > f.last_seen_at
+    AND (f.condition = c.condition OR (c.condition IS NULL AND NOT f.condition = ANY (c.raised) AND EXISTS (
+      SELECT 1 FROM alerts.event e WHERE e.fault_id = f.fault_id AND e.source = 'checks'
+        AND starts_with(e.source_id, f.condition || ':' || c."check" || ':' || f.condition || '@'))))
+    AND NOT EXISTS (SELECT 1 FROM seen s WHERE s.component = f.component AND s.condition = f.condition AND s.opened_at < c.cleared_at)
+  GROUP BY f.fault_id
 ), cleared AS (
   UPDATE alerts.fault f SET state = 'closed', closed_at = c.cleared_at, close_reason = 'cleared'
-  FROM clear c
-  WHERE f.state = 'open' AND f.component = c.component AND f.condition = c.condition AND c.cleared_at > f.last_seen_at
+  FROM clear c WHERE f.fault_id = c.fault_id
   RETURNING 1
 )
 SELECT count(*) AS cleared FROM cleared \gset

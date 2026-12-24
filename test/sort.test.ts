@@ -370,7 +370,7 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
   write('torn', '{"check_id":');
   const registry = indexRegistry(['fine', 'failed', 'stopped', 'undated', 'accepted'].map((id) => row(id)));
   const { alerts, settled } = readChecks(folder, new Set(['off']), now);
-  assert.deepEqual([...settled], ['accepted', 'fine']);
+  assert.deepEqual([...settled], ['accepted:', 'accepted', 'failed:', 'fine:', 'fine', 'stranger:', 'warned:']);
   const { firings } = sortAlerts(alerts, registry, rules);
   assert.deepEqual(
     firings.map((f) => [f.instance, f.component, f.condition, f.severity, f.outcome]),
@@ -384,6 +384,64 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
     ],
   );
   assert.equal(firings[0]?.message, '1 of 2 ok\ndisk: full');
+});
+
+/** A folder with one check's newest result, rewritten at each call. */
+function probeResult(now: number) {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-probe-'));
+  mkdirSync(join(folder, 'probe'));
+  return (ranAt: number, ...conditions: string[]) => {
+    const findings = conditions.map((condition, i) => ({ key: `model-${i}`, detail: condition, condition }));
+    const result = { check_id: 'probe', component_id: 'good', status: 'error', cadence_minutes: 60, findings };
+    writeFileSync(
+      join(folder, 'probe', 'latest.json'),
+      JSON.stringify({ ...result, ran_at: new Date(ranAt).toISOString() }),
+    );
+    return readChecks(folder, new Set(), now);
+  };
+}
+
+test('a code fault and a credit limit in one check go to different outcomes', () => {
+  const { alerts } = probeResult(2 * HOUR)(1 * HOUR, 'agent_failed', 'unfunded', 'rate_limited', 'unfunded');
+  const registry = indexRegistry([
+    row('good', { alerts: [{ name: 'unfunded', goes_to: 'person', action: 'Add credit.' }] }),
+  ]);
+  const { firings } = sortAlerts(alerts, registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.instance, f.condition, f.outcome, f.message]),
+    [
+      ['probe:agent_failed', 'agent_failed', 'fix', '\nmodel-0: agent_failed'],
+      ['probe:unfunded', 'unfunded', 'person', '\nmodel-1: unfunded\nmodel-3: unfunded'],
+      ['probe:rate_limited', 'rate_limited', 'fix', '\nmodel-2: rate_limited'],
+    ],
+  );
+});
+
+test("a condition's issue closes when that condition is gone while the check still fails for another", async () => {
+  const { visit } = tracker();
+  const run = async (hour: number, ranAt: number, ...conditions: string[]) => {
+    const { alerts, settled } = probeResult(hour * HOUR)(ranAt * HOUR, ...conditions);
+    return visit(hour, alerts, {}, undefined, [...settled]);
+  };
+  assert.deepEqual(await run(2, 1, 'agent_failed', 'rate_limited'), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
+  // The check stopped: a condition that it can't report is not gone.
+  assert.deepEqual(await run(28, 3, 'agent_failed', 'rate_limited'), [
+    ['filed', 3],
+    ['held', 1],
+    ['held', 2],
+  ]);
+  assert.deepEqual(await run(29, 28.5, 'agent_failed', 'rate_limited'), [
+    ['updated', 1],
+    ['updated', 2],
+  ]);
+  assert.deepEqual(await run(54, 53.5, 'rate_limited'), [
+    ['updated', 2],
+    ['closed', 1],
+    ['closed', 3], // the check runs again, though it still fails
+  ]);
 });
 
 const incidentList = (generated: number, rows: Json[]) =>

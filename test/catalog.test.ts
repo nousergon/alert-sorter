@@ -467,6 +467,10 @@ test('a fault opened before the window and cleared inside it closes its stored e
   ]);
   const checks = folder();
   mkdirSync(join(checks, 'job'));
+  const findings = [
+    { key: 'a', detail: 'failed' },
+    { key: '/', detail: 'full', condition: 'disk_full' },
+  ];
   // One run of the sorter: an alarm, a check result and the incident list, each as it stood at `h`.
   const sorted = (from: number, h: number, alarm: string, status: string, incident: string) => {
     const alarms = alarmFile({
@@ -475,7 +479,14 @@ test('a fault opened before the window and cleared inside it closes its stored e
     });
     writeFileSync(
       join(checks, 'job', 'latest.json'),
-      JSON.stringify({ check_id: 'job', status, ran_at: iso(at(h)), cadence_minutes: 60 }),
+      // A bad result raises its failure and a finding condition of its own.
+      JSON.stringify({
+        check_id: 'job',
+        status,
+        ran_at: iso(at(h)),
+        cadence_minutes: 60,
+        findings: status === 'ok' ? [] : findings,
+      }),
     );
     const list = join(folder(), 'incidents.json');
     const rows = [{ id: 'example-I1', sev: 'SEV2', state: incident, url: 'https://example.org/INC-1' }];
@@ -496,7 +507,7 @@ test('a fault opened before the window and cleared inside it closes its stored e
   };
   const { load, query } = database();
   load('r1', at(-1), ...sorted(at(-1), 0, 'ALARM', 'error', 'open'));
-  assert.equal(query("SELECT count(*) FROM alerts.fault WHERE state = 'open'"), '3');
+  assert.equal(query("SELECT count(*) FROM alerts.fault WHERE state = 'open'"), '4');
   // The next window starts after each fault fired: it sees only the clears.
   const [events, faults, clears] = sorted(at(2), 3, 'OK', 'ok', 'closed');
   assert.deepEqual(faults, []);
@@ -505,13 +516,14 @@ test('a fault opened before the window and cleared inside it closes its stored e
     query(
       'SELECT component, condition, state, close_reason, closed_at = $$' +
         iso(at(3)) +
-        '$$ FROM alerts.fault ORDER BY 1',
+        '$$ FROM alerts.fault ORDER BY 1, 2',
     ),
     [
       'deploy|deploy-missing|closed|cleared|t',
       'incident records|open incident|closed|cleared|t',
       'job|check_failed|closed|cleared|t',
+      'job|disk_full|closed|cleared|t',
     ].join('\n'),
   );
-  assert.equal(query("SELECT closed FROM alerts.load WHERE run = 'r2'"), '3');
+  assert.equal(query("SELECT closed FROM alerts.load WHERE run = 'r2'"), '4');
 });

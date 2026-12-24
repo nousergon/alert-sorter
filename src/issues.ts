@@ -1,4 +1,4 @@
-import { CHECK_CONDITIONS } from './checks.ts';
+import { CHECK_CONDITIONS, isSettled, raisedByCheck } from './checks.ts';
 import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
 
@@ -125,9 +125,8 @@ export async function fileIssues(
     const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
     const before = issue?.open ? (issue.state.checks ?? []) : [];
     // A folded watcher alert is no check: no check result could ever settle it.
-    const checks = CHECK_CONDITIONS.includes(condition)
-      ? [...new Set([...before, ...group.filter((f) => !f.foldedFrom).map((f) => f.instance)])]
-      : undefined;
+    const raised = group.filter((f) => !f.foldedFrom && raisedByCheck(f, settled)).map((f) => f.instance);
+    const checks = raised.length || before.length ? [...new Set([...before, ...raised])] : undefined;
     const state = { component, condition, last, ...(checks && { checks }) };
     await attempt(component, condition, async () => {
       if (!issue) {
@@ -169,7 +168,10 @@ export async function fileIssues(
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
       // A result that is missing says nothing, and the alert log doesn't cover it.
-      if (CHECK_CONDITIONS.includes(state.condition) && !state.checks?.every((check) => settled.has(check)))
+      if (
+        (CHECK_CONDITIONS.includes(state.condition) || state.checks) &&
+        !state.checks?.every((check) => isSettled(check, state.condition, settled))
+      )
         return { action: 'held', number, reason: 'no good and timely result of each check that raised it' };
       await write('PATCH', `${path}/${number}`, {
         state: 'closed',

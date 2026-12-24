@@ -37,11 +37,16 @@ export interface FaultRow {
   close_reason: string | null;
 }
 
-/** A clear whose alert did not fire in the window: the loader closes the stored episode it comes after. */
+/**
+ * A clear whose alert did not fire in the window: the loader closes the stored episode it comes after. With no condition
+ * it is a check's result in time, which ends each of the check's finding conditions not in `raised`.
+ */
 export interface ClearRow {
   component: string;
-  condition: string;
+  condition: string | null;
   cleared_at: string;
+  check?: string;
+  raised?: string[];
 }
 
 /** run.json: what the run read, whether or not it saw a fault. An open episode last seen before the window has gone quiet. */
@@ -68,6 +73,7 @@ export const tagged = (source: string, records: readonly AlertRecord[]): AlertRe
           ...record,
           seen: {
             source,
+            // The loader finds a check's finding episodes by this shape: `<condition>:<check>:<condition>@` (sql/catalog.sql).
             id: `${text(record.detail.alert_class) || text(record.detail.source)}:${text(record.detail.identity_key)}@${iso(record.at)}`,
           },
         },
@@ -173,7 +179,16 @@ export function clearRows(observed: readonly Observed[]): ClearRow[] {
   const rows = new Map<string, ClearRow>();
   for (const { record, component, condition, firing } of observed) {
     if (firing || record.detail.state !== 'cleared' || Number.isNaN(record.at)) continue;
-    const row = { component, condition, cleared_at: iso(record.at) };
+    const { raised } = record.detail;
+    const row: ClearRow = Array.isArray(raised)
+      ? {
+          component,
+          condition: null,
+          cleared_at: iso(record.at),
+          check: text(record.detail.identity_key),
+          raised: raised.map(text),
+        }
+      : { component, condition, cleared_at: iso(record.at) };
     rows.set(JSON.stringify(row), row);
   }
   return [...rows.values()];
