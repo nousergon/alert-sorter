@@ -183,15 +183,19 @@ export function runtimeKey(detail: Json): string {
 }
 
 /**
- * Entries that hand an alert to a person or an incident but tell the send gate not to send it. Nothing files them,
- * since only a `fix` is filed, so they reach nobody. Each is `component/name`.
+ * Entries whose alert reaches nobody: only a `fix` is filed, a `silent` alert is shown nowhere, and a `stored` one only
+ * on the console's fault list. That list is where a person's alert may wait (Brian, 2026-12-23), but an incident needs
+ * someone now. So: any handled entry that is `silent`, and an incident that is `stored`. Each is `component/name`.
  */
 export function unreached(registry: Registry): string[] {
   const components = new Set([...registry.values()].flat());
   return [...components]
     .flatMap((component) =>
       component.exceptions
-        .filter((entry) => !entry.wait && (entry.send === 'stored' || entry.send === 'silent'))
+        .filter(
+          (entry) =>
+            !entry.wait && (entry.send === 'silent' || (entry.send === 'stored' && entry.outcome === 'incident')),
+        )
         .map((entry) => `${component.id}/${entry.name || '*'}`),
     )
     .sort();

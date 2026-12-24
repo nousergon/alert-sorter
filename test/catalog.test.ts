@@ -233,18 +233,20 @@ test('a frozen row takes its known wait from the configuration, and goes to a pe
   assert.equal(outcome(Date.parse('2026-01-11T01:00:00Z')), 'person');
 });
 
-test('an alert handed to a person but kept from every channel is reported as reaching nobody', () => {
+test('an incident kept from every channel, or any alert made silent, is reported as reaching nobody', () => {
   const registry = indexRegistry([
     row('quiet', {
       alerts: [
         { name: 'intake', goes_to: 'incident', action: 'x', send: 'stored' },
         { name: 'noisy', send: 'silent' },
+        { name: 'slow', goes_to: 'person', action: 'x', send: 'stored' },
+        { name: 'hidden', goes_to: 'person', action: 'x', send: 'silent' },
       ],
     }),
     row('loud', { alerts: [{ name: 'down', goes_to: 'incident', action: 'x', send: 'page' }] }),
     row('later', { alerts: [{ wait_until: '2026-01-10', reason: 'ages out', send: 'stored' }] }),
   ]);
-  assert.deepEqual(unreached(registry), ['quiet/intake']);
+  assert.deepEqual(unreached(registry), ['quiet/hidden', 'quiet/intake']);
 });
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.
