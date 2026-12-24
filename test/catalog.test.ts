@@ -21,7 +21,7 @@ import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
-import { indexRegistry, readRegistry } from '../src/registry.ts';
+import { indexRegistry, readRegistry, unreached } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
 
 const HOUR = 3600_000;
@@ -231,6 +231,20 @@ test('a frozen row takes its known wait from the configuration, and goes to a pe
     sortAlerts([{ ...fired, at: now - HOUR }], registry, { ...rules, now }).firings[0]?.outcome;
   assert.equal(outcome(NOW), 'waiting');
   assert.equal(outcome(Date.parse('2026-01-11T01:00:00Z')), 'person');
+});
+
+test('an alert handed to a person but kept from every channel is reported as reaching nobody', () => {
+  const registry = indexRegistry([
+    row('quiet', {
+      alerts: [
+        { name: 'intake', goes_to: 'incident', action: 'x', send: 'stored' },
+        { name: 'noisy', send: 'silent' },
+      ],
+    }),
+    row('loud', { alerts: [{ name: 'down', goes_to: 'incident', action: 'x', send: 'page' }] }),
+    row('later', { alerts: [{ wait_until: '2026-01-10', reason: 'ages out', send: 'stored' }] }),
+  ]);
+  assert.deepEqual(unreached(registry), ['quiet/intake']);
 });
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.

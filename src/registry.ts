@@ -22,6 +22,8 @@ export interface Exception {
   readonly action: string;
   /** A known wait with an end date: such an entry only waits, and its goes_to and action are not used. */
   readonly wait?: Wait;
+  /** The send gate's word for it, as the row gives it: `page`, `silent` or `stored`. */
+  readonly send?: string;
 }
 
 /** `wait_until` (YYYY-MM-DD, through the end of that day in UTC) and `reason`, as the row gives them. */
@@ -114,11 +116,12 @@ function handled(entry: unknown): boolean {
 
 /** An entry that can't be read still keeps the component's alerts from repair. */
 function readException(entry: unknown): Exception {
-  const { name, goes_to, action, wait_until, reason } = isObject(entry) ? entry : {};
+  const { name, goes_to, action, wait_until, reason, send } = isObject(entry) ? entry : {};
   return {
     name: text(name),
     outcome: goes_to === 'incident' ? 'incident' : 'person',
     action: text(action),
+    ...(send !== undefined && { send: text(send) }),
     ...(wait_until !== undefined && { wait: { until: text(wait_until), reason: text(reason).trim() } }),
   };
 }
@@ -177,4 +180,19 @@ export function runtimeKey(detail: Json): string {
     if (value) return `${field}=${value}`;
   }
   return '';
+}
+
+/**
+ * Entries that hand an alert to a person or an incident but tell the send gate not to send it. Nothing files them,
+ * since only a `fix` is filed, so they reach nobody. Each is `component/name`.
+ */
+export function unreached(registry: Registry): string[] {
+  const components = new Set([...registry.values()].flat());
+  return [...components]
+    .flatMap((component) =>
+      component.exceptions
+        .filter((entry) => !entry.wait && (entry.send === 'stored' || entry.send === 'silent'))
+        .map((entry) => `${component.id}/${entry.name || '*'}`),
+    )
+    .sort();
 }

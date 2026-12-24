@@ -63,6 +63,7 @@ alerts:
 - Until then an alert that the entry matches (by the same names as the others: the class, then the source, then the entry without a name) is `waiting`. It is never filed, and an issue it already has is neither updated nor closed by it: the issue is left as is, and closes as usual only once the alert has been quiet for `quiet_hours`.
 - A wait entry only waits: it has no `goes_to` or `action`, and any given are not used. After its date the alert is placed as if the entry were not there, so it can become a `fix` and be filed. Where no fix can be drafted (a repository that is not served), it goes to a `person` instead of `unrouted`, so that the end of a wait is never silent.
 - `alerts` in the configuration adds entries, by `component_id`, to rows whose own file can't be changed, such as those of a repository that is frozen until it is archived. They follow the row's own entries. The run's line counts the ones that match no row in `unused_config_alerts`; delete them with the repository.
+- The run's line also lists `unreached`: entries, as `component/name`, that hand an alert to a person or an incident while their `send` is `stored` or `silent`. Only a `fix` is filed, so such an alert reaches nobody: send it, or let it be filed as a fix. The caller should fail on a non-empty list.
 - A wait that ends more than 30 days after the run's time, has no `reason`, or has no real date is refused, so that a wait can't become a mute: the alert is a `person`, and its reason says the wait was refused and why.
 
 ## Issues

@@ -7,7 +7,7 @@ import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
-import { readRegistry } from './registry.ts';
+import { readRegistry, unreached } from './registry.ts';
 import { sortAlerts, summarize } from './sort.ts';
 
 const HOUR = 3600_000;
@@ -177,6 +177,8 @@ export async function run(config: Config, now: number): Promise<Json> {
     // Senders that no registry row matched, by their own name.
     unmatched,
     unused_config_alerts: unused,
+    // A person's alert that the send gate keeps from everyone: it must be sent, or be filed as a fix.
+    unreached: unreached(rows),
     waiting: count('waiting'),
     events: events.length,
     faults: faults.length,
