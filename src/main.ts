@@ -8,6 +8,7 @@ import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { type RowAddition, readRegistry, unreached } from './registry.ts';
+import { readSecurity } from './security.ts';
 import { sortAlerts, summarize } from './sort.ts';
 
 const HOUR = 3600_000;
@@ -33,6 +34,8 @@ interface Config {
   alarms?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;
+  /** The open security findings, in one JSON file, and the component they are filed under. Left out: not read. */
+  security?: { findings: string; component: string };
   /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
   catalog?: string;
   /** Left out: report only. */
@@ -40,7 +43,7 @@ interface Config {
 }
 
 type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'additions';
-const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
+const KINDS: Record<keyof Config, Kind | Record<string, Kind>> = {
   log: 'string',
   registry: 'string',
   report: 'string',
@@ -54,10 +57,11 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   incidents: 'string',
   alarms: 'string',
   crucible: 'string',
+  security: { findings: 'string', component: 'string' },
   catalog: 'string',
   issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
 };
-const OPTIONAL = ['rows', 'watchers', 'checks', 'incidents', 'alarms', 'crucible', 'catalog', 'issues'];
+const OPTIONAL = ['rows', 'watchers', 'checks', 'incidents', 'alarms', 'crucible', 'security', 'catalog', 'issues'];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -129,12 +133,14 @@ export async function run(config: Config, now: number): Promise<Json> {
     : { alerts: [], open: undefined, clears: [] };
   const alarms = config.alarms ? readAlarms(config.alarms, now - quiet, now) : [];
   const crucible = config.crucible ? readCrucible(config.crucible, now - quiet, now) : [];
+  const security = config.security ? readSecurity(config.security.findings, config.security.component, now) : [];
   const read = [
     ...tagged('alert log', records),
     ...tagged('checks', checks.alerts),
     ...tagged('incidents', incidents.alerts),
     ...alarms,
     ...crucible,
+    ...security,
     // A clear has no event of its own: it only ends the episode it comes after.
     ...checks.clears,
     ...(incidents.clears ?? []),
@@ -175,6 +181,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     checks: checks.alerts.length,
     ...(config.alarms && { alarm_records: alarms.length }),
     ...(config.crucible && { crucible_records: crucible.length }),
+    ...(config.security && { security_records: security.length }),
     // null: the list could not be read, which is not the same as no incident.
     ...(config.incidents && { incident_records: incidents.open ?? null }),
     informational,

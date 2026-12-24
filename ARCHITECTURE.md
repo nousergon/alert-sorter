@@ -11,6 +11,7 @@ One row per module. A new module adds its row.
 | `src/registry.ts`  | Which component sent a record                                                                   |
 | `src/alarms.ts`    | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
 | `src/crucible.ts`  | Turning each Crucible alert record seen in the window into an alert record                      |
+| `src/security.ts`  | Turning each family of open security findings into an alert record                              |
 | `src/catalog.ts`   | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `sql/catalog.sql`  | The catalog's two tables in PostgreSQL, and loading one run's rows into them with `psql`        |
 | `src/sort.ts`      | The rules that give each alert one outcome, and what the report gets                            |
