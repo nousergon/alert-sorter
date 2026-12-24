@@ -82,9 +82,13 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     // Trust a severity only when the sender stated it.
     const severity = detail.severity_raw == null ? '' : text(detail.severity).toLowerCase();
     const seen = { record, component: name, condition: condition || 'unnamed', severity };
-    // Under its own name: a retired row's id may now be a live component's.
+    // A retired row closes its episodes under every name they can be stored under: the row's id, where they opened
+    // while it was in service, and the sender's own name, where they opened before it had a row. The id is left out
+    // when a row in service now answers to it, so a retirement never closes a live component's episode.
     if (component?.retired) {
-      observed.push({ ...seen, component: runtime, retired: true });
+      const live = rowsOf(registry, component.id).some((row) => !row.retired);
+      for (const stored of new Set([runtime, ...(live ? [] : [component.id])]))
+        if (stored) observed.push({ ...seen, component: stored, retired: true });
       continue;
     }
     if (detail.state === 'cleared') {

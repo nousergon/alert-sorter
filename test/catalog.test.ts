@@ -600,6 +600,27 @@ test('a retired component gives no open fault, and its stored episode closes as 
   assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|retired');
 });
 
+test('an episode that opened while its row was in service closes when the row is retired', needsDatabase, () => {
+  const at = (h: number) => Date.now() - 20 * HOUR + h * HOUR;
+  const { load, query } = database();
+  const sender = { systemd_unit: 'old-run.service' };
+  // In service: the episode is stored under the row's id, not the unit's name.
+  const before = sortAlerts(
+    tagged('checks', [logged(at(0), sender)]),
+    indexRegistry([row('old', { origin: 'systemd:old-run.service' })]),
+    rules,
+  );
+  load('r1', at(-1), eventRows(before.observed), faultRows(before.observed, new Map()));
+  assert.equal(query("SELECT component FROM alerts.fault WHERE state = 'open'"), 'old');
+  const { observed } = sortAlerts(
+    tagged('checks', [logged(at(1), sender)]),
+    indexRegistry([row('old', { origin: 'systemd:old-run.service', lifecycle: 'retired' })]),
+    rules,
+  );
+  load('r2', at(0.5), eventRows(observed), faultRows(observed, new Map()), clearRows(observed));
+  assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|retired');
+});
+
 test('an alert-log fault last seen before the window closes as quiet', needsDatabase, () => {
   const at = (h: number) => Date.now() - 40 * HOUR + h * HOUR;
   const log = folder();
