@@ -231,6 +231,9 @@ test('a frozen row takes its known wait from the configuration, and goes to a pe
     sortAlerts([{ ...fired, at: now - HOUR }], registry, { ...rules, now }).firings[0]?.outcome;
   assert.equal(outcome(NOW), 'waiting');
   assert.equal(outcome(Date.parse('2026-01-11T01:00:00Z')), 'person');
+  const later = Date.parse('2026-01-11T01:00:00Z');
+  const ended = sortAlerts([{ ...fired, at: later - HOUR }], registry, { ...rules, now: later }).firings[0];
+  assert.equal(ended?.waitUntil, '2026-01-10'); // the run line lists it in ended_waits, which the caller fails on
 });
 
 test('an incident kept from every channel, or any alert made silent, is reported as reaching nobody', () => {

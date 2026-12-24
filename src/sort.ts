@@ -26,7 +26,7 @@ export interface Firing {
   readonly instance: string;
   outcome: Outcome;
   reason: string;
-  /** For `waiting`: the date its known wait runs through. */
+  /** For `waiting`: the date its known wait runs through. For `person`: the date of a wait that has ended. */
   waitUntil?: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
@@ -216,6 +216,7 @@ function place(
     return {
       outcome: 'person',
       reason: `its known wait ended with ${ended.until} (${ended.reason}): move or retire the component`,
+      waitUntil: ended.until,
     };
   if (!rules.servedRepos.includes(component.repo))
     return {

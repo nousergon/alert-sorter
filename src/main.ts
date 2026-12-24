@@ -179,6 +179,14 @@ export async function run(config: Config, now: number): Promise<Json> {
     unused_config_alerts: unused,
     // A person's alert that the send gate keeps from everyone: it must be sent, or be filed as a fix.
     unreached: unreached(rows),
+    // Open alerts whose known wait ended where no fix can be filed: nothing else tells anyone, so the caller fails on it.
+    ended_waits: [
+      ...new Set(
+        firings
+          .filter((f) => f.outcome === 'person' && f.waitUntil && f.clearedAt === undefined)
+          .map((f) => `${f.component}/${f.condition}`),
+      ),
+    ].sort(),
     waiting: count('waiting'),
     events: events.length,
     faults: faults.length,
