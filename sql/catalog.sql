@@ -92,6 +92,21 @@ SELECT r.component, r.condition, r.opened_at, r.last_seen_at, r.state, r.treatme
   r.closed_at, r.close_reason, row_number() OVER (PARTITION BY r.component, r.condition ORDER BY r.opened_at) AS nth
 FROM staged_fault, jsonb_populate_record(NULL::alerts.fault, doc) r;
 
+-- Every clear the run saw, also of an alert whose firing was before the window: it closes the stored open episode it
+-- comes after, unless this run saw the fault fire again before the clear (then the clear ended only one of its alerts).
+WITH clear AS (
+  SELECT c.component, c.condition, max(c.cleared_at) AS cleared_at
+  FROM staged_run, jsonb_to_recordset(coalesce(doc -> 'clears', '[]')) AS c (component text, condition text, cleared_at timestamptz)
+  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.component = c.component AND s.condition = c.condition AND s.opened_at < c.cleared_at)
+  GROUP BY c.component, c.condition
+), cleared AS (
+  UPDATE alerts.fault f SET state = 'closed', closed_at = c.cleared_at, close_reason = 'cleared'
+  FROM clear c
+  WHERE f.state = 'open' AND f.component = c.component AND f.condition = c.condition AND c.cleared_at > f.last_seen_at
+  RETURNING 1
+)
+SELECT count(*) AS cleared FROM cleared \gset
+
 -- The sorter's window is its quiet time. An open episode last seen before the window has been quiet that long, unless
 -- this run still sees the fault from before the window (a check whose bad result is old). It closes first, so a record
 -- in the window opens a new episode.
@@ -166,7 +181,7 @@ FROM (SELECT fault_id, count(*) FROM new_event WHERE fault_id IS NOT NULL GROUP 
 WHERE f.fault_id = n.fault_id;
 
 INSERT INTO alerts.load (run, events_read, events_new, faults_read, closed)
-SELECT :'run', (SELECT count(*) FROM staged_event), (SELECT count(*) FROM new_event), (SELECT count(*) FROM staged_fault), :closed;
+SELECT :'run', (SELECT count(*) FROM staged_event), (SELECT count(*) FROM new_event), (SELECT count(*) FROM staged_fault), :closed + :cleared;
 
 DELETE FROM alerts.event WHERE seen_at < now() - interval '90 days';
 

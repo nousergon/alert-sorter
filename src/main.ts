@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readAlarms } from './alarms.ts';
-import { eventRows, faultRows, tagged, undelivered, writeCatalog } from './catalog.ts';
+import { clearRows, eventRows, faultRows, tagged, undelivered, writeCatalog } from './catalog.ts';
 import { readChecks } from './checks.ts';
 import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
@@ -107,10 +107,10 @@ export async function run(config: Config, now: number): Promise<Json> {
   const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
     ? readChecks(config.checks, switchedOff, now)
-    : { alerts: [], settled: new Set<string>() };
+    : { alerts: [], settled: new Set<string>(), clears: [] };
   const incidents = config.incidents
     ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
-    : { alerts: [], open: undefined };
+    : { alerts: [], open: undefined, clears: [] };
   const alarms = config.alarms ? readAlarms(config.alarms, now - quiet, now) : [];
   const crucible = config.crucible ? readCrucible(config.crucible, now - quiet, now) : [];
   const read = [
@@ -119,6 +119,9 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...tagged('incidents', incidents.alerts),
     ...alarms,
     ...crucible,
+    // A clear has no event of its own: it only ends the episode it comes after.
+    ...checks.clears,
+    ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
   const { firings, informational, observed } = sortAlerts(read, registry, {
     servedRepos: config.served_repos,
@@ -142,6 +145,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     run_id: runId,
     run_at: new Date(now).toISOString(),
     window_start: new Date(now - quiet).toISOString(),
+    clears: clearRows(observed),
   };
   if (config.catalog) writeCatalog(config.catalog, window, events, faults);
   const conditions = summarize(firings);

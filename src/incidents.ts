@@ -25,7 +25,11 @@ const SEVERITY: Record<string, string> = { SEV1: 'critical', SEV2: 'critical', S
  * An alert for each incident in the list that is not closed. A list that can't be read, or that is older
  * than `maxAge`, becomes an alert of its own: an empty or old copy looks like good news.
  */
-export function readIncidents(path: string, now: number, maxAge: number): { alerts: AlertRecord[]; open?: number } {
+export function readIncidents(
+  path: string,
+  now: number,
+  maxAge: number,
+): { alerts: AlertRecord[]; open?: number; clears?: AlertRecord[] } {
   let list: unknown;
   try {
     list = JSON.parse(readFileSync(path, 'utf8'));
@@ -40,8 +44,11 @@ export function readIncidents(path: string, now: number, maxAge: number): { aler
     return {
       alerts: [fault(path, now, 'stale incident records', `was written at ${text((list as Json).generated_utc)}`)],
     };
-  // Only a closed incident is left out: a state nobody knows may be an open one.
+  // Only a closed incident is left out: a state nobody knows may be an open one. A closed one clears its alert.
   const open = (rows as Json[]).filter((row) => row.state !== 'closed');
+  const clears = (rows as Json[])
+    .filter((row) => row.state === 'closed')
+    .map((row) => ({ at: Math.min(at, now), detail: { ...alertOf(row), state: 'cleared' } }));
   return {
     alerts: open.map((row) => ({
       at: Math.min(at, now),
@@ -54,6 +61,7 @@ export function readIncidents(path: string, now: number, maxAge: number): { aler
       },
     })),
     open: open.length,
+    clears,
   };
 }
 

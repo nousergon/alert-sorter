@@ -37,11 +37,19 @@ export interface FaultRow {
   close_reason: string | null;
 }
 
+/** A clear whose alert did not fire in the window: the loader closes the stored episode it comes after. */
+export interface ClearRow {
+  component: string;
+  condition: string;
+  cleared_at: string;
+}
+
 /** run.json: what the run read, whether or not it saw a fault. An open episode last seen before the window has gone quiet. */
 export interface RunRow {
   run_id: string;
   run_at: string;
   window_start: string;
+  clears: ClearRow[];
 }
 
 /** When one fault's alerts were put in several places, the first rule that matches wins, as in the sorter. */
@@ -155,6 +163,20 @@ export function faultRows(observed: readonly Observed[], links: ReadonlyMap<stri
     }
   }
   return rows;
+}
+
+/**
+ * Every clear of an alert that did not fire in the window, once per fault and time: an alarm that fired before the
+ * window, a check whose result is good again, an incident now closed. Without it the stored episode stays open until quiet.
+ */
+export function clearRows(observed: readonly Observed[]): ClearRow[] {
+  const rows = new Map<string, ClearRow>();
+  for (const { record, component, condition, firing } of observed) {
+    if (firing || record.detail.state !== 'cleared' || Number.isNaN(record.at)) continue;
+    const row = { component, condition, cleared_at: iso(record.at) };
+    rows.set(JSON.stringify(row), row);
+  }
+  return [...rows.values()];
 }
 
 /** Open faults whose treatment has no live destination: no issue, no incident page, and no wait. */

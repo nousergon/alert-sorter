@@ -17,9 +17,11 @@ export function readChecks(
   folder: string,
   switchedOff: ReadonlySet<string>,
   now: number,
-): { alerts: AlertRecord[]; settled: Set<string> } {
+): { alerts: AlertRecord[]; settled: Set<string>; clears: AlertRecord[] } {
   let results = 0;
   const settled = new Set<string>();
+  // A result in time ends the check's overdue alert, and a good or accepted one its failure: each is a clear.
+  const clears: AlertRecord[] = [];
   const alerts = readdirSync(folder)
     .sort()
     .flatMap((name) => {
@@ -37,6 +39,18 @@ export function readChecks(
       const component = text(result.component_id) || text(result.check_id);
       if (switchedOff.has(component)) return [];
       const alert = judge(result, now);
+      const clear = (condition: string) =>
+        clears.push({
+          at: Math.min(Date.parse(text(result.ran_at)), now),
+          detail: {
+            runtime: { component_id: component },
+            alert_class: condition,
+            identity_key: text(result.check_id),
+            state: 'cleared',
+          },
+        });
+      if (alert?.[0] !== 'check_overdue') clear('check_overdue');
+      if (!alert || alert[1] === 'info') clear('check_failed');
       if (!alert || alert[1] === 'info') settled.add(text(result.check_id));
       if (!alert) return [];
       const [condition, severity, body, at] = alert;
@@ -52,7 +66,7 @@ export function readChecks(
     });
   // An empty copy looks like good news.
   if (results === 0) throw new RunError('the checks folder holds no check result');
-  return { alerts, settled };
+  return { alerts, settled, clears };
 }
 
 function judge(result: Json, now: number): [condition: string, severity: string, body: string, at: number] | undefined {

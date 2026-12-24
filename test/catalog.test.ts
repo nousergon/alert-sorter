@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { readAlarms } from '../src/alarms.ts';
 import {
+  type ClearRow,
+  clearRows,
   type EventRow,
   eventRows,
   type FaultRow,
@@ -14,7 +16,9 @@ import {
   undelivered,
   writeCatalog,
 } from '../src/catalog.ts';
+import { readChecks } from '../src/checks.ts';
 import { readCrucible } from '../src/crucible.ts';
+import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
@@ -218,9 +222,10 @@ function database() {
   const sql = join(import.meta.dirname, '..', 'sql', 'catalog.sql');
   return {
     /** One run's files, as the sorter writes them, for a window that starts at `from`. */
-    load: (run: string, from: number, events: EventRow[], faults: FaultRow[]) => {
+    load: (run: string, from: number, events: EventRow[], faults: FaultRow[], clears: ClearRow[] = []) => {
       const dir = folder();
-      writeCatalog(dir, { run_id: run, run_at: iso(from + 24 * HOUR), window_start: iso(from) }, events, faults);
+      const window = { run_id: run, run_at: iso(from + 24 * HOUR), window_start: iso(from), clears };
+      writeCatalog(dir, window, events, faults);
       return psql(dir, '-v', `run=${run}`, '-f', sql);
     },
     query: (statement: string) => psql(tmpdir(), '-At', '-c', statement),
@@ -400,7 +405,7 @@ test('a run writes the catalog of every source it read and says how much is unde
     [['job', 'person', 'open']],
   );
   assert.deepEqual(rows('run.json'), [
-    { run_id: `alert-sorter:${iso(NOW)}`, run_at: iso(NOW), window_start: iso(NOW - 6 * HOUR) },
+    { run_id: `alert-sorter:${iso(NOW)}`, run_at: iso(NOW), window_start: iso(NOW - 6 * HOUR), clears: [] },
   ]);
   writeFileSync(join(dir, 'blocked'), '');
   await assert.rejects(run(parseConfig(JSON.stringify({ ...settings, catalog: join(dir, 'blocked') })), NOW));
@@ -450,4 +455,63 @@ test('an alarm that clears and fires again in one window is two episodes', needs
     'closed,open',
   );
   assert.equal(query('SELECT count(*) FROM alerts.event GROUP BY fault_id ORDER BY fault_id'), '2\n1');
+});
+
+test('a fault opened before the window and cleared inside it closes its stored episode', needsDatabase, () => {
+  // Near the clock: the loader keeps no event older than 90 days.
+  const now = Date.now();
+  const at = (h: number) => now - 20 * HOUR + h * HOUR;
+  const registry = new Map([
+    ...indexRegistry([row('deploy', { alert_channel: 'cloudwatch-alarm:deploy-missing' }), row('job')]),
+    INCIDENT_ROW,
+  ]);
+  const checks = folder();
+  mkdirSync(join(checks, 'job'));
+  // One run of the sorter: an alarm, a check result and the incident list, each as it stood at `h`.
+  const sorted = (from: number, h: number, alarm: string, status: string, incident: string) => {
+    const alarms = alarmFile({
+      MetricAlarms: [{ AlarmName: 'deploy-missing', StateValue: alarm, StateTransitionedTimestamp: iso(at(h)) }],
+      AlarmHistoryItems: [change('deploy-missing', at(h), alarm)],
+    });
+    writeFileSync(
+      join(checks, 'job', 'latest.json'),
+      JSON.stringify({ check_id: 'job', status, ran_at: iso(at(h)), cadence_minutes: 60 }),
+    );
+    const list = join(folder(), 'incidents.json');
+    const rows = [{ id: 'example-I1', sev: 'SEV2', state: incident, url: 'https://example.org/INC-1' }];
+    writeFileSync(list, JSON.stringify({ generated_utc: iso(at(h)), rows }));
+    // The run comes just after.
+    const clock = at(h) + 60_000;
+    const check = readChecks(checks, new Set(), clock);
+    const incidents = readIncidents(list, clock, 7 * HOUR);
+    const records = [
+      ...readAlarms(alarms, from, clock),
+      ...tagged('checks', check.alerts),
+      ...tagged('incidents', incidents.alerts),
+      ...check.clears,
+      ...(incidents.clears ?? []),
+    ].sort((a, b) => a.at - b.at);
+    const { observed } = sortAlerts(records, registry, { ...rules, now: clock });
+    return [eventRows(observed), faultRows(observed, new Map()), clearRows(observed)] as const;
+  };
+  const { load, query } = database();
+  load('r1', at(-1), ...sorted(at(-1), 0, 'ALARM', 'error', 'open'));
+  assert.equal(query("SELECT count(*) FROM alerts.fault WHERE state = 'open'"), '3');
+  // The next window starts after each fault fired: it sees only the clears.
+  const [events, faults, clears] = sorted(at(2), 3, 'OK', 'ok', 'closed');
+  assert.deepEqual(faults, []);
+  load('r2', at(2), events, faults, clears);
+  assert.equal(
+    query(
+      'SELECT component, condition, state, close_reason, closed_at = $$' +
+        iso(at(3)) +
+        '$$ FROM alerts.fault ORDER BY 1',
+    ),
+    [
+      'deploy|deploy-missing|closed|cleared|t',
+      'incident records|open incident|closed|cleared|t',
+      'job|check_failed|closed|cleared|t',
+    ].join('\n'),
+  );
+  assert.equal(query("SELECT closed FROM alerts.load WHERE run = 'r2'"), '3');
 });
