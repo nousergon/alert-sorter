@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { type AlertRecord, type Json, raisesAlert, text } from './log.ts';
 import { type Component, type Registry, rowsOf, runtimeKey, type Wait } from './registry.ts';
 
-export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person' | 'waiting';
+/** `person`: a registry rule says a person decides. `unrouted`: no rule says who handles it. */
+export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person' | 'unrouted' | 'waiting';
 
 export interface Rules {
   /** Repositories whose fixes can be drafted automatically. */
@@ -49,12 +50,15 @@ export interface Observed {
   readonly condition: string;
   readonly severity: string;
   readonly firing?: Firing;
+  /** Its component's row is retired: no fault, and its open episode closes. */
+  readonly retired?: boolean;
 }
 
 /** Put every firing in one place by fixed rules. Records come oldest first. */
 export function sortAlerts(records: readonly AlertRecord[], registry: Registry, rules: Rules) {
   const firings = new Map<string, Firing>();
   const observed: Observed[] = [];
+  const unmatched = new Set<string>();
   let informational = 0;
   for (const record of records) {
     const { at, detail } = record;
@@ -62,6 +66,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     const runtime = subject || runtimeKey(detail);
     const components = rowsOf(registry, runtime);
     const component = components.length === 1 ? components[0] : undefined;
+    if (runtime && components.length === 0) unmatched.add(runtime);
     const condition = text(detail.alert_class) || text(detail.source);
     // Without an identity, only the same message from the same unit is the same alert.
     const instance =
@@ -77,6 +82,15 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     // Trust a severity only when the sender stated it.
     const severity = detail.severity_raw == null ? '' : text(detail.severity).toLowerCase();
     const seen = { record, component: name, condition: condition || 'unnamed', severity };
+    // A retired row closes its episodes under every name they can be stored under: the row's id, where they opened
+    // while it was in service, and the sender's own name, where they opened before it had a row. The id is left out
+    // when a row in service now answers to it, so a retirement never closes a live component's episode.
+    if (component?.retired) {
+      const live = rowsOf(registry, component.id).some((row) => !row.retired);
+      for (const stored of new Set([runtime, ...(live ? [] : [component.id])]))
+        if (stored) observed.push({ ...seen, component: stored, retired: true });
+      continue;
+    }
     if (detail.state === 'cleared') {
       if (firing) firing.clearedAt = at;
       observed.push({ ...seen, ...(firing && { firing }) });
@@ -121,7 +135,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     firings.set(key, created);
     observed.push({ ...seen, firing: created });
   }
-  return { firings: fold([...firings.values()]), informational, observed };
+  return { firings: fold([...firings.values()]), informational, observed, unmatched: unmatched.size };
 }
 
 /**
@@ -197,12 +211,12 @@ function place(
     };
   if (!rules.servedRepos.includes(component.repo))
     return {
-      outcome: 'person',
+      outcome: 'unrouted',
       reason: `fixes are not drafted for ${component.repo || 'a row without owning_repo'}`,
     };
   const missing = [component.sourcePaths.length === 0 && 'source_paths', !component.check && 'check'].filter(Boolean);
   return missing.length
-    ? { outcome: 'person', reason: `the registry row lacks ${missing.join(' and ')}` }
+    ? { outcome: 'unrouted', reason: `the registry row lacks ${missing.join(' and ')}` }
     : { outcome: 'fix', reason: 'served repository with source_paths and check' };
 }
 

@@ -9,6 +9,8 @@ export interface Component {
   readonly sourcePaths: readonly string[];
   readonly check: string;
   readonly exceptions: readonly Exception[];
+  /** Its lifecycle is retired or disabled: its alerts are no fault, and close its open ones. */
+  readonly retired: boolean;
 }
 
 /** An alert that is not repaired automatically. */
@@ -40,14 +42,13 @@ const RUNTIME_FIELDS = [
   'cloudwatch_alarm',
 ];
 
-export function readRegistry(folder: string): { registry: Registry; switchedOff: ReadonlySet<string> } {
+export function readRegistry(folder: string): Registry {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => readRow(folder, name))
     .filter((row) => text(row.component_id) !== ''); // other files can share the folder
   if (rows.length === 0) throw new RunError('the registry has no rows');
-  const off = rows.filter(({ lifecycle }) => lifecycle === 'retired' || lifecycle === 'disabled');
-  return { registry: indexRegistry(rows), switchedOff: new Set(off.flatMap(names)) };
+  return indexRegistry(rows);
 }
 
 function readRow(folder: string, name: string): Json {
@@ -64,7 +65,6 @@ function readRow(folder: string, name: string): Json {
 export function indexRegistry(rows: readonly Json[]): Registry {
   const found = new Map<string, { component: Component; parent: string }[]>();
   for (const row of rows) {
-    if (row.lifecycle === 'retired') continue;
     const paths = row.source_paths;
     const component = {
       id: text(row.component_id),
@@ -72,18 +72,24 @@ export function indexRegistry(rows: readonly Json[]): Registry {
       sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
       check: text(row.check).trim(),
       exceptions: (row.alerts === undefined ? [] : [row.alerts].flat()).filter(handled).map(readException),
+      retired: row.lifecycle === 'retired' || row.lifecycle === 'disabled',
     };
     const entry = { component, parent: text(row.parent_component) };
     for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
   }
-  // A check that runs inside its parent's process is part of the parent.
+  // A row in service hides a retired one of the same name, and a check that runs inside its parent's process is
+  // part of the parent.
   return new Map(
-    [...found].map(([key, entries]) => [
-      key,
-      entries
-        .filter(({ parent }) => !entries.some(({ component }) => component.id === parent))
-        .map(({ component }) => component),
-    ]),
+    [...found].map(([key, all]) => {
+      const live = all.filter(({ component }) => !component.retired);
+      const entries = live.length ? live : all;
+      return [
+        key,
+        entries
+          .filter(({ parent }) => !entries.some(({ component }) => component.id === parent))
+          .map(({ component }) => component),
+      ];
+    }),
   );
 }
 
@@ -120,15 +126,33 @@ function originKeys(row: Json): Set<string> {
   if (origin.includes('lambda') || row.substrate === 'lambda') {
     for (const name of names(row)) keys.add(`lambda_function_name=${name}`);
   }
-  // A cloud alarm is the row's whose alert_channel names it: the one place that says which alarm watches what.
+  // A cloud alarm is the row's whose alert_channel names it, or that has an alerts entry for it.
   for (const [, alarm] of text(row.alert_channel).matchAll(/\bcloudwatch(?:-alarm)?:([^\s,;]+)/g))
     keys.add(`cloudwatch_alarm=${alarm}`);
+  // A sender may spell a name with - or _, or give a whole key as the name: each is found by its plain form.
+  for (const key of [...keys]) keys.add(plain(key));
+  for (const entry of row.alerts === undefined ? [] : [row.alerts].flat())
+    if (isObject(entry) && text(entry.name)) keys.add(`cloudwatch_alarm=${text(entry.name)}`);
   return keys;
 }
 
-/** The rows of a runtime resource. A systemd instance without a row of its own has its template's. */
+/** A name without its field, unit suffix, case or the choice of - and _: `component_id=praxis_run` is `~praxis-run`. */
+const plain = (key: string): string =>
+  `~${key
+    .replace(/^(?:[a-z_]+=)+/, '')
+    .replace(/\.(?:service|timer)$/, '')
+    .toLowerCase()
+    .replaceAll('_', '-')}`;
+
+/**
+ * The rows of a runtime resource: the one resolver every source goes through. A systemd instance without a row of its
+ * own has its template's; otherwise a row is found by the plain form of the name (see `plain`).
+ */
 export const rowsOf = (registry: Registry, key: string): readonly Component[] =>
-  registry.get(key) ?? registry.get(key.replace(/^(systemd_unit=[^@]+@).+(\.service)$/, '$1$2')) ?? [];
+  registry.get(key) ??
+  registry.get(key.replace(/^(systemd_unit=[^@]+@).+(\.service)$/, '$1$2')) ??
+  (key ? registry.get(plain(key)) : undefined) ??
+  [];
 
 /** The runtime resource that sent a record, as a registry key, or "" when it names none. */
 export function runtimeKey(detail: Json): string {

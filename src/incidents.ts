@@ -16,6 +16,7 @@ export const INCIDENT_ROW: readonly [key: string, rows: readonly Component[]] = 
       sourcePaths: [],
       check: '',
       exceptions: [{ name: '', outcome: 'incident', action: 'follow the incident in its own issue' }],
+      retired: false,
     },
   ],
 ];

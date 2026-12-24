@@ -19,7 +19,7 @@ import {
 import { readChecks } from '../src/checks.ts';
 import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
-import { type Json, readRecords } from '../src/log.ts';
+import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
@@ -199,7 +199,7 @@ test('an open fault with no live destination is counted as undelivered, and a dr
     faults.map((f) => [f.component, f.treatment, f.work_link, f.wait_until]),
     [
       ['fixable', 'fix', 'https://example.org/issues/1', null],
-      ['asks', 'person', null, null],
+      ['asks', 'unrouted', null, null],
       ['waits', 'waiting', null, '2026-01-10'],
       ['broken', 'incident', 'https://example.org/INC-1', null],
     ],
@@ -402,7 +402,7 @@ test('a run writes the catalog of every source it read and says how much is unde
   );
   assert.deepEqual(
     rows('faults.ndjson').map((f) => [f.component, f.treatment, f.state]),
-    [['job', 'person', 'open']],
+    [['job', 'unrouted', 'open']],
   );
   assert.deepEqual(rows('run.json'), [
     { run_id: `alert-sorter:${iso(NOW)}`, run_at: iso(NOW), window_start: iso(NOW - 6 * HOUR), clears: [] },
@@ -493,7 +493,7 @@ test('a fault opened before the window and cleared inside it closes its stored e
     writeFileSync(list, JSON.stringify({ generated_utc: iso(at(h)), rows }));
     // The run comes just after.
     const clock = at(h) + 60_000;
-    const check = readChecks(checks, new Set(), clock);
+    const check = readChecks(checks, clock);
     const incidents = readIncidents(list, clock, 7 * HOUR);
     const records = [
       ...readAlarms(alarms, from, clock),
@@ -542,7 +542,7 @@ test('an acknowledged finding clears its stored episode', needsDatabase, () => {
     const result = { check_id: 'job', status: 'error', ran_at: iso(at(h)), cadence_minutes: 60, findings, ...more };
     writeFileSync(join(checks, 'job', 'latest.json'), JSON.stringify(result));
     const clock = at(h) + 60_000;
-    const check = readChecks(checks, new Set(), clock);
+    const check = readChecks(checks, clock);
     const records = [...tagged('checks', check.alerts), ...check.clears].sort((a, b) => a.at - b.at);
     const { observed } = sortAlerts(records, registry, { ...rules, now: clock });
     return [eventRows(observed), faultRows(observed, new Map()), clearRows(observed)] as const;
@@ -561,4 +561,96 @@ test('an acknowledged finding clears its stored episode', needsDatabase, () => {
     query("SELECT string_agg(condition || '|' || close_reason, ',' ORDER BY condition) FROM alerts.fault"),
     'check_failed|cleared,disk_full|cleared',
   );
+});
+
+/** An alert-log record from `runtime` at `at`. */
+const logged = (at: number, runtime: Json, condition = 'job_failed') => ({
+  at,
+  detail: {
+    runtime,
+    alert_class: condition,
+    identity_key: 'one',
+    severity: 'error',
+    severity_raw: 'error',
+    body: 'it failed',
+  },
+});
+
+test('a retired component gives no open fault, and its stored episode closes as retired', needsDatabase, () => {
+  const at = (h: number) => Date.now() - 20 * HOUR + h * HOUR;
+  const { load, query } = database();
+  // Stored while it had no row: under the name its sender gave.
+  const before = sortAlerts(
+    tagged('checks', [logged(at(0), { component_id: 'old_run' }, 'check_overdue')]),
+    indexRegistry([row('x')]),
+    rules,
+  );
+  load('r1', at(-1), eventRows(before.observed), faultRows(before.observed, new Map()));
+  assert.equal(query("SELECT component FROM alerts.fault WHERE state = 'open'"), 'component_id=old_run');
+  // Its row is now retired, and the same check is overdue again inside the window.
+  const registry = indexRegistry([row('old', { origin: 'systemd:old-run.service', lifecycle: 'retired' })]);
+  const { observed } = sortAlerts(
+    tagged('checks', [logged(at(1), { component_id: 'old_run' }, 'check_overdue')]),
+    registry,
+    rules,
+  );
+  const faults = faultRows(observed, new Map());
+  assert.deepEqual(faults, []);
+  load('r2', at(0.5), eventRows(observed), faults, clearRows(observed));
+  assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|retired');
+});
+
+test('an episode that opened while its row was in service closes when the row is retired', needsDatabase, () => {
+  const at = (h: number) => Date.now() - 20 * HOUR + h * HOUR;
+  const { load, query } = database();
+  const sender = { systemd_unit: 'old-run.service' };
+  // In service: the episode is stored under the row's id, not the unit's name.
+  const before = sortAlerts(
+    tagged('checks', [logged(at(0), sender)]),
+    indexRegistry([row('old', { origin: 'systemd:old-run.service' })]),
+    rules,
+  );
+  load('r1', at(-1), eventRows(before.observed), faultRows(before.observed, new Map()));
+  assert.equal(query("SELECT component FROM alerts.fault WHERE state = 'open'"), 'old');
+  const { observed } = sortAlerts(
+    tagged('checks', [logged(at(1), sender)]),
+    indexRegistry([row('old', { origin: 'systemd:old-run.service', lifecycle: 'retired' })]),
+    rules,
+  );
+  load('r2', at(0.5), eventRows(observed), faultRows(observed, new Map()), clearRows(observed));
+  assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|retired');
+});
+
+test('an alert-log fault last seen before the window closes as quiet', needsDatabase, () => {
+  const at = (h: number) => Date.now() - 40 * HOUR + h * HOUR;
+  const log = folder();
+  const day = (t: number) => join(log, `dt=${iso(t).slice(0, 10)}`);
+  mkdirSync(day(at(0)), { recursive: true });
+  writeFileSync(
+    join(day(at(0)), 'a.json'),
+    `${JSON.stringify({ time: iso(at(0)), detail: logged(at(0), { component_id: 'job' }).detail })}\n`,
+  );
+  const registry = indexRegistry([row('job')]);
+  const { load, query } = database();
+  // One run with a 24-hour window that holds the record, then one whose window has passed it.
+  for (const [run, end] of [
+    ['r1', at(2)],
+    ['r2', at(26)],
+  ] as const) {
+    const { records } = readWindow(log, end - 24 * HOUR, end);
+    const { observed } = sortAlerts(tagged('alert log', records), registry, { ...rules, now: end });
+    load(run, end - 24 * HOUR, eventRows(observed), faultRows(observed, new Map()), clearRows(observed));
+  }
+  assert.equal(query('SELECT state, close_reason FROM alerts.fault'), 'closed|quiet');
+});
+
+test('a fault table made before the unrouted outcome takes an unrouted fault', needsDatabase, () => {
+  const at = Date.now() - 2 * HOUR;
+  const { load, query } = database();
+  load('r1', at - HOUR, [], []);
+  query(
+    "ALTER TABLE alerts.fault DROP CONSTRAINT fault_treatment_check, ADD CONSTRAINT fault_treatment_check CHECK (treatment IN ('fix', 'fix-alert', 'person', 'incident', 'waiting'))",
+  );
+  load('r2', at - HOUR, [event('e1', 'job_failed', at)], [fault('job_failed', at, at, { treatment: 'unrouted' })]);
+  assert.equal(query('SELECT treatment FROM alerts.fault'), 'unrouted');
 });

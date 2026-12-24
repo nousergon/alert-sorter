@@ -47,6 +47,8 @@ export interface ClearRow {
   cleared_at: string;
   check?: string;
   raised?: string[];
+  /** `retired`: the component's row is retired, so each of its open episodes closes, whatever its condition. */
+  reason?: 'retired';
 }
 
 /** run.json: what the run read, whether or not it saw a fault. An open episode last seen before the window has gone quiet. */
@@ -58,7 +60,7 @@ export interface RunRow {
 }
 
 /** When one fault's alerts were put in several places, the first rule that matches wins, as in the sorter. */
-const PRECEDENCE: readonly Outcome[] = ['incident', 'fix-alert', 'waiting', 'fix', 'person'];
+const PRECEDENCE: readonly Outcome[] = ['incident', 'fix-alert', 'waiting', 'fix', 'person', 'unrouted'];
 
 const iso = (at: number) => new Date(at).toISOString();
 export const faultKey = ({ component, condition }: { component: string; condition: string }) =>
@@ -177,7 +179,12 @@ export function faultRows(observed: readonly Observed[], links: ReadonlyMap<stri
  */
 export function clearRows(observed: readonly Observed[]): ClearRow[] {
   const rows = new Map<string, ClearRow>();
-  for (const { record, component, condition, firing } of observed) {
+  for (const { record, component, condition, firing, retired } of observed) {
+    if (retired && !Number.isNaN(record.at)) {
+      const row: ClearRow = { component, condition: null, cleared_at: iso(record.at), reason: 'retired' };
+      rows.set(JSON.stringify([component, 'retired']), row);
+      continue;
+    }
     if (firing || record.detail.state !== 'cleared' || Number.isNaN(record.at)) continue;
     const { raised } = record.detail;
     const row: ClearRow = Array.isArray(raised)
