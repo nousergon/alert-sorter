@@ -98,6 +98,31 @@ Each step is one JSON line in the run's output and one entry in the report's `st
 
 Text in the log that is no readable record may be a lost alert. It is reported as an open `fix-alert` that names its file, and the whole records around it are still sorted.
 
+## Catalog
+
+Three more sources, each optional, and the catalog that a run can write:
+
+- `alarms`: one JSON file with the output of the cloud's DescribeAlarms (`MetricAlarms`, `CompositeAlarms`) and DescribeAlarmHistory (`AlarmHistoryItems`, of the types `StateUpdate` and `Action`) for the window. Each change to `ALARM` is an alert named after the alarm, a change to `OK` clears it, and no data is information. An alarm still in `ALARM` from a change before the window is an open alert too. The alarm belongs to the registry row whose `alert_channel` names it, as `cloudwatch-alarm:<name>` or `cloudwatch:<name>`; without one, it is a `fix-alert`. A file without an alarm fails the run.
+- `crucible`: a folder of Crucible alert records, one JSON file per incident in any subfolder. A record last observed in the window is the alert `crucible <condition>` of its failed job, or of `crucible alerts` when the page names several. A deliberate exercise (`synthetic`) is information. A folder without a record fails the run.
+- `catalog`: a folder that gets `events.ndjson` and `faults.ndjson`, one JSON row a line, and `run.json`, the run's id, time, `window_start` and `clears`, for `sql/catalog.sql`. The loader takes the window from `run.json`, so a run that saw no fault still closes the ones gone quiet. `clears` holds each clear whose alert did not fire in the window: an alarm back to `OK`, a check result in time (which clears `check_overdue`), a good or accepted one (`check_failed`) and each finding condition the result no longer raises, and a closed incident. The loader closes the stored open episode that a clear comes after, as `cleared`, unless the run saw the fault fire again before it.
+
+| Table          | Key                                                              | One row for                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `alerts.fault` | `fault_id`; at most one open row per `component` and `condition` | One episode of a fault: its `treatment` (the sorter's outcome), `state`, `opened_at`, `last_seen_at`, `event_count`, `wait_until`, `work_link` (the issue of a `fix`, the page of an `incident`), `closed_at` and `close_reason`. A fault that comes back after it closed is a new episode. `cause_id`, `rule`, `noisy_since` and `alert_issue` are for rules not built yet, and stay empty |
+| `alerts.event` | `source`, `source_id`                                            | Each record read: `seen_at`, `component`, `condition`, `severity`, `text`, `run_id`, `link`, `sent_to` (what the sender says it reached, such as `{"telegram": true}`) and `fault_id`, its episode, empty for information                                                                                                                                                                   |
+
+The run writes each episode it sees, and each event with the condition of its fault (`fault`, null for information). An episode opens with a record while none of the fault's alerts is open, and closes when its last open alert is cleared, so an alarm that clears and fires again in one window is two. The loader gives them their episodes: an event belongs to its fault's episode that had opened by its time.
+
+`source_id` is the bus event's id in the alert log (or a digest of the record without one), `<condition>:<check>@<time>` for a check result (`<condition>:<check>:<condition>@<time>` for a finding condition), `<incident>:<state>` for an incident, `<alarm>@<time of the change>` for an alarm, and the `alert_id` for a Crucible record. Reading a record twice stores it once.
+
+Load one run's files from the folder that holds them. A run already loaded is skipped; events older than 90 days are deleted; an open episode last seen before the run's window is closed as `quiet`, unless the run still sees the fault from before its window; a record after a close opens a new episode:
+
+```
+psql -X -v ON_ERROR_STOP=1 -v run=2026-01-02T01:00:00Z -f sql/catalog.sql
+```
+
+The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person` or `fix-alert`, which have no destination yet. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
+
 ## Work on it
 
 `npm run check` runs format, lint, types and tests, as CI does. `npm run fix` fixes format.

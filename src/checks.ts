@@ -1,11 +1,13 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type AlertRecord, isObject, type Json, lostRecord, RunError, text } from './log.ts';
+import { type AlertRecord, isObject, type Json, lostRecord, RunError, raisesAlert, text } from './log.ts';
 
 /** A check is overdue once a whole extra run is missing. */
 const MISSED = 2;
 /** The alerts that only a check result can raise, and so only a check result can end. */
 export const CHECK_CONDITIONS = ['check_failed', 'check_overdue'];
+/** The condition of a clear that ends every finding condition of its check except the ones in its `raised`. */
+export const FINDINGS = 'check findings';
 const SEVERITY: Record<string, string> = { attention: 'warning', error: 'error' };
 
 /**
@@ -18,9 +20,10 @@ export function readChecks(
   folder: string,
   switchedOff: ReadonlySet<string>,
   now: number,
-): { alerts: AlertRecord[]; settled: Set<string> } {
+): { alerts: AlertRecord[]; settled: Set<string>; clears: AlertRecord[] } {
   let results = 0;
   const settled = new Set<string>();
+  const clears: AlertRecord[] = [];
   const alerts = readdirSync(folder)
     .sort()
     .flatMap((name) => {
@@ -39,10 +42,29 @@ export function readChecks(
       const component = text(result.component_id) || check;
       if (switchedOff.has(component)) return [];
       const raised = judge(result, now);
+      // A clear for each alert the result no longer raises, at its time: the catalog closes the episode it comes after.
+      const clear = (condition: string, more: Json = {}) =>
+        clears.push({
+          at: Math.min(Date.parse(text(result.ran_at)), now),
+          detail: {
+            runtime: { component_id: component },
+            alert_class: condition,
+            identity_key: check,
+            state: 'cleared',
+            ...more,
+          },
+        });
+      // Only an alert is still raised: an accepted result is information, and clears what it raised before.
+      const alerting = raised.filter(([, severity]) => raisesAlert(severity)).map(([condition]) => condition);
       if (raised[0]?.[0] !== 'check_overdue') {
+        clear('check_overdue');
         settled.add(`${check}:`);
-        if (!raised.some(([condition, severity]) => condition === 'check_failed' && severity !== 'info'))
+        // A finding condition is known only to the result that raised it, so this clears each one it no longer raises.
+        clear(FINDINGS, { raised: alerting });
+        if (!alerting.includes('check_failed')) {
           settled.add(check);
+          clear('check_failed');
+        }
       }
       return raised.map(([condition, severity, body, at]) => ({
         at,
@@ -58,7 +80,7 @@ export function readChecks(
     });
   // An empty copy looks like good news.
   if (results === 0) throw new RunError('the checks folder holds no check result');
-  return { alerts, settled };
+  return { alerts, settled, clears };
 }
 
 /** Whether an alert came from a check result: a check condition, or a finding condition of a check that ran in time. */

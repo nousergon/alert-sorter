@@ -182,7 +182,7 @@ function tracker() {
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
     const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
-    const steps = await fileIssues(firings, config, {
+    const { steps } = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
       settled: new Set(settled),

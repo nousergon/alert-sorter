@@ -1,6 +1,9 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readAlarms } from './alarms.ts';
+import { clearRows, eventRows, faultRows, tagged, undelivered, writeCatalog } from './catalog.ts';
 import { readChecks } from './checks.ts';
+import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
@@ -24,6 +27,12 @@ interface Config {
   checks?: string;
   /** The incident record list. Left out: not read. */
   incidents?: string;
+  /** The cloud alarms and their history for the window, in one JSON file. Left out: not read. */
+  alarms?: string;
+  /** A folder of Crucible's alert records. Left out: not read. */
+  crucible?: string;
+  /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
+  catalog?: string;
   /** Left out: report only. */
   issues?: IssueConfig;
 }
@@ -40,9 +49,12 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   watchers: 'patterns',
   checks: 'string',
   incidents: 'string',
+  alarms: 'string',
+  crucible: 'string',
+  catalog: 'string',
   issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
 };
-const OPTIONAL = ['watchers', 'checks', 'incidents', 'issues'];
+const OPTIONAL = ['watchers', 'checks', 'incidents', 'alarms', 'crucible', 'catalog', 'issues'];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -95,17 +107,29 @@ export async function run(config: Config, now: number): Promise<Json> {
   const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
     ? readChecks(config.checks, switchedOff, now)
-    : { alerts: [], settled: new Set<string>() };
+    : { alerts: [], settled: new Set<string>(), clears: [] };
   const incidents = config.incidents
     ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
-    : { alerts: [], open: undefined };
-  const { firings, informational } = sortAlerts([...records, ...checks.alerts, ...incidents.alerts], registry, {
+    : { alerts: [], open: undefined, clears: [] };
+  const alarms = config.alarms ? readAlarms(config.alarms, now - quiet, now) : [];
+  const crucible = config.crucible ? readCrucible(config.crucible, now - quiet, now) : [];
+  const read = [
+    ...tagged('alert log', records),
+    ...tagged('checks', checks.alerts),
+    ...tagged('incidents', incidents.alerts),
+    ...alarms,
+    ...crucible,
+    // A clear has no event of its own: it only ends the episode it comes after.
+    ...checks.clears,
+    ...(incidents.clears ?? []),
+  ].sort((a, b) => a.at - b.at);
+  const { firings, informational, observed } = sortAlerts(read, registry, {
     servedRepos: config.served_repos,
     now,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
-  const steps = config.issues
+  const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
         now,
         quiet,
@@ -113,7 +137,17 @@ export async function run(config: Config, now: number): Promise<Json> {
         runId,
         call: github(),
       })
-    : [];
+    : { steps: [], live: new Map<string, string>() };
+  const events = eventRows(observed);
+  const faults = faultRows(observed, live);
+  // A failed write fails the run: a catalog that silently stops looks like a quiet fleet.
+  const window = {
+    run_id: runId,
+    run_at: new Date(now).toISOString(),
+    window_start: new Date(now - quiet).toISOString(),
+    clears: clearRows(observed),
+  };
+  if (config.catalog) writeCatalog(config.catalog, window, events, faults);
   const conditions = summarize(firings);
   const count = (outcome: string) => conditions.filter((c) => c.outcome === outcome && c.open > 0).length;
   const summary = {
@@ -123,6 +157,8 @@ export async function run(config: Config, now: number): Promise<Json> {
     records: records.length,
     unreadable,
     checks: checks.alerts.length,
+    ...(config.alarms && { alarm_records: alarms.length }),
+    ...(config.crucible && { crucible_records: crucible.length }),
     // null: the list could not be read, which is not the same as no incident.
     ...(config.incidents && { incident_records: incidents.open ?? null }),
     informational,
@@ -133,6 +169,9 @@ export async function run(config: Config, now: number): Promise<Json> {
     incident: count('incident'),
     person: count('person'),
     waiting: count('waiting'),
+    events: events.length,
+    faults: faults.length,
+    undelivered: undelivered(faults),
     dry_run: config.issues?.dry_run ?? true,
     issues: Object.fromEntries([...Map.groupBy(steps, ({ action }) => action)].map(([a, all]) => [a, all.length])),
   };

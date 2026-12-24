@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
@@ -6,7 +7,21 @@ export type Json = Record<string, unknown>;
 export interface AlertRecord {
   readonly at: number;
   readonly detail: Json;
+  /** Where the record was read: the catalog's key for it, so that reading it twice stores it once. */
+  readonly seen?: Seen;
 }
+
+export interface Seen {
+  readonly source: string;
+  readonly id: string;
+  /** When it happened, when that is not `at`: a cloud alarm still firing is current, but its change is older. */
+  readonly at?: number;
+  /** Where a person can read more, such as the incident's own page. */
+  readonly link?: string;
+}
+
+/** A short stable digest of text: an id for a record that came without one. */
+export const digest = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 32);
 
 export const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
@@ -92,8 +107,13 @@ function parseRecord(source: string): AlertRecord | undefined {
     const value: unknown = JSON.parse(source);
     if (!isObject(value) || !isObject(value.detail)) return undefined;
     const at = Date.parse(text(value.time));
-    return Number.isNaN(at) ? undefined : { at, detail: value.detail };
+    // The bus gives each event an id. A record without one is still stored once: its own text is its id.
+    const seen = { source: 'alert log', id: text(value.id) || digest(source) };
+    return Number.isNaN(at) ? undefined : { at, detail: value.detail, seen };
   } catch {
     return undefined;
   }
 }
+
+/** Whether a record of this severity raises an alert: the one rule, for the sorter and for a check's clears. */
+export const raisesAlert = (severity: string) => severity !== 'info';
