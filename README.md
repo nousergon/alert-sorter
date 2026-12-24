@@ -7,8 +7,8 @@ Puts every alert in one of five places by fixed rules, with no model. It only re
 | `fix-alert` | The alert itself is wrong: no sender, a sender with no registry row or several, no condition, or no known severity |
 | `incident`  | The registry row lists the alert, or the component's other alerts, with `goes_to: incident`                        |
 | `fix`       | Its repository takes drafted fixes, and its registry row has `source_paths` and `check`                            |
-| `person`    | The row lists the alert with `goes_to: person`, or its wait was refused: a rule says a person decides               |
-| `unrouted`  | No rule says who handles it: its repository takes no drafted fixes, or its row lacks `source_paths` or `check`      |
+| `person`    | The row lists the alert with `goes_to: person`, or its wait was refused: a rule says a person decides              |
+| `unrouted`  | No rule says who handles it: its repository takes no drafted fixes, or its row lacks `source_paths` or `check`     |
 | `waiting`   | The registry row lists the alert with a `wait_until` that has not passed; the reason gives the date and why        |
 
 An alert is open until its sender clears it, or until it has been quiet for `quiet_hours`.
