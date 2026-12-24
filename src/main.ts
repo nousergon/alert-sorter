@@ -103,10 +103,10 @@ export async function run(config: Config, now: number): Promise<Json> {
   const times = [now - quiet, ...probes, now];
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
-  const { registry: rows, switchedOff } = readRegistry(config.registry);
+  const rows = readRegistry(config.registry);
   const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
-    ? readChecks(config.checks, switchedOff, now)
+    ? readChecks(config.checks, now)
     : { alerts: [], settled: new Set<string>(), clears: [] };
   const incidents = config.incidents
     ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
@@ -123,7 +123,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...checks.clears,
     ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
-  const { firings, informational, observed } = sortAlerts(read, registry, {
+  const { firings, informational, observed, unmatched } = sortAlerts(read, registry, {
     servedRepos: config.served_repos,
     now,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
@@ -168,6 +168,9 @@ export async function run(config: Config, now: number): Promise<Json> {
     fix_alert: count('fix-alert'),
     incident: count('incident'),
     person: count('person'),
+    unrouted: count('unrouted'),
+    // Senders that no registry row matched, by their own name.
+    unmatched,
     waiting: count('waiting'),
     events: events.length,
     faults: faults.length,

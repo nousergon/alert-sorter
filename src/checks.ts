@@ -18,7 +18,6 @@ const SEVERITY: Record<string, string> = { attention: 'warning', error: 'error' 
  */
 export function readChecks(
   folder: string,
-  switchedOff: ReadonlySet<string>,
   now: number,
 ): { alerts: AlertRecord[]; settled: Set<string>; clears: AlertRecord[] } {
   let results = 0;
@@ -40,7 +39,6 @@ export function readChecks(
       results++;
       const check = text(result.check_id);
       const component = text(result.component_id) || check;
-      if (switchedOff.has(component)) return [];
       const raised = judge(result, now);
       // A clear for each alert the result no longer raises, at its time: the catalog closes the episode it comes after.
       const clear = (condition: string, more: Json = {}) =>

@@ -93,14 +93,15 @@ test('an alert is never drafted unless its row says where the code is and how to
   assert.deepEqual(outcome('sender'), [['sender', 'fix']]);
   assert.deepEqual(outcome('garbled'), [['garbled', 'person']]);
   assert.deepEqual(outcome('blank'), [['blank', 'person']]);
-  assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'person']]);
-  assert.deepEqual(outcome('no-paths'), [['no-paths', 'person']]);
-  assert.deepEqual(outcome('no-check'), [['no-check', 'person']]);
+  assert.deepEqual(outcome('elsewhere'), [['elsewhere', 'unrouted']]);
+  assert.deepEqual(outcome('no-paths'), [['no-paths', 'unrouted']]);
+  assert.deepEqual(outcome('no-check'), [['no-check', 'unrouted']]);
   assert.deepEqual(outcome('good', { alert_class: null }), [['good', 'fix-alert']]);
   assert.deepEqual(outcome('good', { severity_raw: null }), [['good', 'fix-alert']]);
   assert.deepEqual(outcome('good', { runtime: null }), [['unknown sender', 'fix-alert']]);
-  for (const name of ['twin', 'gone', 'nobody'])
+  for (const name of ['twin', 'nobody'])
     assert.deepEqual(outcome(name), [[`systemd_unit=${name}.service`, 'fix-alert']]);
+  assert.deepEqual(outcome('gone'), []);
   assert.deepEqual(outcome('good', { severity: 'info', severity_raw: 'info' }), []);
 });
 
@@ -112,8 +113,8 @@ test('a failure that a watcher reports belongs to the component that failed, not
       f.component,
       f.outcome,
     ]);
-  assert.deepEqual(about('not answering: job.timer'), [['job', 'person']]);
-  assert.deepEqual(about('not answering: job.service'), [['job', 'person']]);
+  assert.deepEqual(about('not answering: job.timer'), [['job', 'unrouted']]);
+  assert.deepEqual(about('not answering: job.service'), [['job', 'unrouted']]);
   assert.deepEqual(about('not answering: stranger.timer'), [['watchdog', 'fix']]);
   assert.deepEqual(about('disk full'), [['watchdog', 'fix']]);
 });
@@ -357,7 +358,7 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
       }),
     );
   write('other', '{"rows": 3}');
-  assert.throws(() => readChecks(folder, new Set(), now), /no check result/);
+  assert.throws(() => readChecks(folder, now), /no check result/);
   const findings = [{ key: 'disk', detail: 'full' }];
   result('fine', 2);
   result('failed', 1, { status: 'error', summary: '1 of 2 ok', findings });
@@ -368,8 +369,11 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
   result('off', 3, { status: 'error' });
   result('stranger', 1, { status: 'broken' });
   write('torn', '{"check_id":');
-  const registry = indexRegistry(['fine', 'failed', 'stopped', 'undated', 'accepted'].map((id) => row(id)));
-  const { alerts, settled } = readChecks(folder, new Set(['off']), now);
+  const registry = indexRegistry([
+    ...['fine', 'failed', 'stopped', 'undated', 'accepted'].map((id) => row(id)),
+    row('off', { lifecycle: 'retired' }),
+  ]);
+  const { alerts, settled } = readChecks(folder, now);
   assert.deepEqual([...settled], ['accepted:', 'accepted', 'failed:', 'fine:', 'fine', 'stranger:', 'warned:']);
   const { firings } = sortAlerts(alerts, registry, rules);
   assert.deepEqual(
@@ -397,7 +401,7 @@ function probeResult(now: number) {
       join(folder, 'probe', 'latest.json'),
       JSON.stringify({ ...result, ran_at: new Date(ranAt).toISOString() }),
     );
-    return readChecks(folder, new Set(), now);
+    return readChecks(folder, now);
   };
 }
 
@@ -576,4 +580,52 @@ test('a run fails without proof that the log was written, on a refused issue or 
 
   writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
   await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
+});
+
+test('one component has one name: a sender that spells it with - or _, a whole key, its unit or its alarm finds its row', () => {
+  const registry = indexRegistry([
+    row('praxis', {
+      origin: 'systemd:praxis.service',
+      alerts: [{ name: 'praxis-heartbeat-missing', goes_to: 'incident' }],
+    }),
+    row('praxis_deploy', { origin: 'systemd:praxis-deploy.timer' }),
+    row('old', { origin: 'systemd:old-run.service', lifecycle: 'retired' }),
+  ]);
+  const named = (runtime: Json) =>
+    sortAlerts([fired(0, 'x', { runtime })], registry, rules).firings.map((f) => f.component);
+  assert.deepEqual(named({ component_id: 'praxis-deploy' }), ['praxis_deploy']);
+  assert.deepEqual(named({ component_id: 'component_id=praxis' }), ['praxis']);
+  assert.deepEqual(named({ systemd_unit: 'praxis_deploy.service' }), ['praxis_deploy']);
+  assert.deepEqual(named({ cloudwatch_alarm: 'praxis-heartbeat-missing' }), ['praxis']);
+  // A check named for a retired row's unit is that row: no fault.
+  assert.deepEqual(named({ component_id: 'old_run' }), []);
+  const { firings, unmatched } = sortAlerts(
+    [fired(0, 'x', { runtime: { component_id: 'praxis_cutover' } })],
+    registry,
+    rules,
+  );
+  assert.deepEqual(
+    firings.map((f) => [f.component, f.outcome]),
+    [['component_id=praxis_cutover', 'fix-alert']],
+  );
+  assert.equal(unmatched, 1);
+});
+
+test('an alert that no rule routes is unrouted, and goes to a person only when its row says so', () => {
+  const registry = indexRegistry([
+    row('decided', { owning_repo: 'other', alerts: [{ goes_to: 'person', action: 'Decide.' }] }),
+    row('unruled', { owning_repo: 'other' }),
+  ]);
+  const { firings } = sortAlerts([fired(0, 'decided'), fired(0, 'unruled')], registry, rules);
+  assert.deepEqual(
+    firings.map((f) => [f.component, f.outcome]),
+    [
+      ['decided', 'person'],
+      ['unruled', 'unrouted'],
+    ],
+  );
+  assert.deepEqual(
+    summarize(firings).map((c) => c.outcome),
+    ['person', 'unrouted'],
+  );
 });
