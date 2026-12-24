@@ -7,7 +7,7 @@ import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
-import { readRegistry, unreached } from './registry.ts';
+import { type RowAddition, readRegistry, unreached } from './registry.ts';
 import { sortAlerts, summarize } from './sort.ts';
 
 const HOUR = 3600_000;
@@ -21,8 +21,8 @@ interface Config {
   probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
-  /** Alert entries by component_id, for rows in repositories that are frozen until they are archived. */
-  alerts?: Record<string, Json[]>;
+  /** Additions by component_id, for rows in repositories that are frozen until they are archived. */
+  rows?: Record<string, RowAddition>;
   /** For each unit that watches others: the pattern whose first group is the failed unit's name in `identity_key`. */
   watchers?: Record<string, string>;
   /** Left out: only the log is read. */
@@ -39,7 +39,7 @@ interface Config {
   issues?: IssueConfig;
 }
 
-type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'entries';
+type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'additions';
 const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   log: 'string',
   registry: 'string',
@@ -48,7 +48,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
-  alerts: 'entries',
+  rows: 'additions',
   watchers: 'patterns',
   checks: 'string',
   incidents: 'string',
@@ -57,7 +57,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   catalog: 'string',
   issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
 };
-const OPTIONAL = ['alerts', 'watchers', 'checks', 'incidents', 'alarms', 'crucible', 'catalog', 'issues'];
+const OPTIONAL = ['rows', 'watchers', 'checks', 'incidents', 'alarms', 'crucible', 'catalog', 'issues'];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -92,8 +92,19 @@ function checkKeys(value: unknown, kinds: Record<string, Kind | Record<string, K
 
 function fits(field: unknown, kind: Kind): boolean {
   if (kind === 'list') return Array.isArray(field) && field.every((item) => typeof item === 'string');
-  if (kind === 'entries')
-    return isObject(field) && Object.values(field).every((list) => Array.isArray(list) && list.every(isObject));
+  if (kind === 'additions')
+    return (
+      isObject(field) &&
+      Object.values(field).every(
+        (added) =>
+          isObject(added) &&
+          Object.keys(added).every((key) => key === 'alerts' || key === 'alias_ids') &&
+          (added.alerts === undefined || (Array.isArray(added.alerts) && added.alerts.every(isObject))) &&
+          (added.alias_ids === undefined ||
+            (Array.isArray(added.alias_ids) &&
+              added.alias_ids.every((name) => typeof name === 'string' && name !== ''))),
+      )
+    );
   if (kind === 'patterns') return isObject(field) && Object.values(field).every(isPattern);
   if (kind === 'number') return typeof field === 'number' && field > 0;
   return typeof field === kind && field !== '';
@@ -108,7 +119,7 @@ export async function run(config: Config, now: number): Promise<Json> {
   const times = [now - quiet, ...probes, now];
   if (times.some((at, i) => at - (times[i - 1] ?? at) > config.max_gap_hours * HOUR))
     throw new RunError(`the alert log has more than ${config.max_gap_hours} hours without a test alert`);
-  const { registry: rows, unused } = readRegistry(config.registry, config.alerts);
+  const { registry: rows, unused } = readRegistry(config.registry, config.rows);
   const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
     ? readChecks(config.checks, now)
@@ -176,7 +187,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     unrouted: count('unrouted'),
     // Senders that no registry row matched, by their own name.
     unmatched,
-    unused_config_alerts: unused,
+    unused_config_rows: unused,
     // A person's alert that the send gate keeps from everyone: it must be sent, or be filed as a fix.
     unreached: unreached(rows),
     // Open alerts whose known wait ended where no fix can be filed: nothing else tells anyone, so the caller fails on it.

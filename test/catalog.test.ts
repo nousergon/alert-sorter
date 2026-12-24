@@ -21,7 +21,7 @@ import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
-import { indexRegistry, readRegistry, unreached } from '../src/registry.ts';
+import { indexRegistry, readRegistry, rowsOf, unreached } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
 
 const HOUR = 3600_000;
@@ -208,15 +208,16 @@ test('an open fault with no live destination is counted as undelivered, and a dr
   assert.equal(undelivered(faultRows(observed, new Map())), 2);
 });
 
-test('a frozen row takes its known wait from the configuration, and goes to a person, not unrouted, when the wait ends', () => {
+test('a frozen row takes its known wait and its other names from the configuration, and goes to a person, not unrouted, when the wait ends', () => {
   const dir = folder();
   writeFileSync(join(dir, 'old.yaml'), JSON.stringify(row('old', { owning_repo: 'frozen' })));
   const extra = {
-    old: [{ wait_until: '2026-01-10', reason: 'ends with its repository' }],
-    gone: [{ goes_to: 'person' }],
+    old: { alerts: [{ wait_until: '2026-01-10', reason: 'ends with its repository' }], alias_ids: ['old-alarm'] },
+    gone: { alerts: [{ goes_to: 'person' }] },
   };
   const { registry, unused } = readRegistry(dir, extra);
   assert.deepEqual(unused, ['gone']);
+  assert.equal(rowsOf(registry, 'cloudwatch_alarm=old-alarm')[0]?.id, 'old'); // a name the sender uses
   const fired = {
     at: NOW - HOUR,
     detail: {

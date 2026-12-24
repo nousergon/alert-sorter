@@ -44,13 +44,18 @@ const RUNTIME_FIELDS = [
   'cloudwatch_alarm',
 ];
 
-/**
- * `extra`: alert entries, by component_id, for rows whose own file can't be changed (its repository is frozen until it
- * is archived). They are added after the row's own entries. `unused` names the ones that match no row.
- */
+/** Fields added to a row whose own file can't be changed (its repository is frozen until it is archived). */
+export interface RowAddition {
+  /** Entries added after the row's own `alerts`. */
+  readonly alerts?: readonly Json[];
+  /** Names added to the row's own `alias_ids`, for senders that name it otherwise. */
+  readonly alias_ids?: readonly string[];
+}
+
+/** `extra`: additions by component_id. `unused` names the ones that match no row. */
 export function readRegistry(
   folder: string,
-  extra: Readonly<Record<string, readonly Json[]>> = {},
+  extra: Readonly<Record<string, RowAddition>> = {},
 ): { registry: Registry; unused: string[] } {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
@@ -58,9 +63,15 @@ export function readRegistry(
     .filter((row) => text(row.component_id) !== ''); // other files can share the folder
   if (rows.length === 0) throw new RunError('the registry has no rows');
   const ids = new Set(rows.map((row) => text(row.component_id)));
+  const listOf = (value: unknown): Json[] => (value === undefined ? [] : [value].flat()) as Json[];
   const merged = rows.map((row) => {
     const added = extra[text(row.component_id)];
-    return added ? { ...row, alerts: [...(row.alerts === undefined ? [] : [row.alerts].flat()), ...added] } : row;
+    if (!added) return row;
+    return {
+      ...row,
+      ...(added.alerts && { alerts: [...listOf(row.alerts), ...added.alerts] }),
+      ...(added.alias_ids && { alias_ids: [...listOf(row.alias_ids), ...added.alias_ids] }),
+    };
   });
   return { registry: indexRegistry(merged), unused: Object.keys(extra).filter((id) => !ids.has(id)) };
 }
