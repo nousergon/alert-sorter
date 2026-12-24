@@ -22,6 +22,8 @@ export interface Exception {
   readonly action: string;
   /** A known wait with an end date: such an entry only waits, and its goes_to and action are not used. */
   readonly wait?: Wait;
+  /** The send gate's word for it, as the row gives it: `page`, `silent` or `stored`. */
+  readonly send?: string;
 }
 
 /** `wait_until` (YYYY-MM-DD, through the end of that day in UTC) and `reason`, as the row gives them. */
@@ -42,13 +44,36 @@ const RUNTIME_FIELDS = [
   'cloudwatch_alarm',
 ];
 
-export function readRegistry(folder: string): Registry {
+/** Fields added to a row whose own file can't be changed (its repository is frozen until it is archived). */
+export interface RowAddition {
+  /** Entries added after the row's own `alerts`. */
+  readonly alerts?: readonly Json[];
+  /** Names added to the row's own `alias_ids`, for senders that name it otherwise. */
+  readonly alias_ids?: readonly string[];
+}
+
+/** `extra`: additions by component_id. `unused` names the ones that match no row. */
+export function readRegistry(
+  folder: string,
+  extra: Readonly<Record<string, RowAddition>> = {},
+): { registry: Registry; unused: string[] } {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => readRow(folder, name))
     .filter((row) => text(row.component_id) !== ''); // other files can share the folder
   if (rows.length === 0) throw new RunError('the registry has no rows');
-  return indexRegistry(rows);
+  const ids = new Set(rows.map((row) => text(row.component_id)));
+  const listOf = (value: unknown): Json[] => (value === undefined ? [] : [value].flat()) as Json[];
+  const merged = rows.map((row) => {
+    const added = extra[text(row.component_id)];
+    if (!added) return row;
+    return {
+      ...row,
+      ...(added.alerts && { alerts: [...listOf(row.alerts), ...added.alerts] }),
+      ...(added.alias_ids && { alias_ids: [...listOf(row.alias_ids), ...added.alias_ids] }),
+    };
+  });
+  return { registry: indexRegistry(merged), unused: Object.keys(extra).filter((id) => !ids.has(id)) };
 }
 
 function readRow(folder: string, name: string): Json {
@@ -102,11 +127,12 @@ function handled(entry: unknown): boolean {
 
 /** An entry that can't be read still keeps the component's alerts from repair. */
 function readException(entry: unknown): Exception {
-  const { name, goes_to, action, wait_until, reason } = isObject(entry) ? entry : {};
+  const { name, goes_to, action, wait_until, reason, send } = isObject(entry) ? entry : {};
   return {
     name: text(name),
     outcome: goes_to === 'incident' ? 'incident' : 'person',
     action: text(action),
+    ...(send !== undefined && { send: text(send) }),
     ...(wait_until !== undefined && { wait: { until: text(wait_until), reason: text(reason).trim() } }),
   };
 }
@@ -165,4 +191,23 @@ export function runtimeKey(detail: Json): string {
     if (value) return `${field}=${value}`;
   }
   return '';
+}
+
+/**
+ * Entries whose alert reaches nobody: only a `fix` is filed, a `silent` alert is shown nowhere, and a `stored` one only
+ * on the console's fault list. That list is where a person's alert may wait (Brian, 2026-12-23), but an incident needs
+ * someone now. So: any handled entry that is `silent`, and an incident that is `stored`. Each is `component/name`.
+ */
+export function unreached(registry: Registry): string[] {
+  const components = new Set([...registry.values()].flat());
+  return [...components]
+    .flatMap((component) =>
+      component.exceptions
+        .filter(
+          (entry) =>
+            !entry.wait && (entry.send === 'silent' || (entry.send === 'stored' && entry.outcome === 'incident')),
+        )
+        .map((entry) => `${component.id}/${entry.name || '*'}`),
+    )
+    .sort();
 }

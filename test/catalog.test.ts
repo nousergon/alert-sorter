@@ -21,7 +21,7 @@ import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
-import { indexRegistry } from '../src/registry.ts';
+import { indexRegistry, readRegistry, rowsOf, unreached } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
 
 const HOUR = 3600_000;
@@ -206,6 +206,51 @@ test('an open fault with no live destination is counted as undelivered, and a dr
   );
   assert.equal(undelivered(faults), 1);
   assert.equal(undelivered(faultRows(observed, new Map())), 2);
+});
+
+test('a frozen row takes its known wait and its other names from the configuration, and goes to a person, not unrouted, when the wait ends', () => {
+  const dir = folder();
+  writeFileSync(join(dir, 'old.yaml'), JSON.stringify(row('old', { owning_repo: 'frozen' })));
+  const extra = {
+    old: { alerts: [{ wait_until: '2026-01-10', reason: 'ends with its repository' }], alias_ids: ['old-alarm'] },
+    gone: { alerts: [{ goes_to: 'person' }] },
+  };
+  const { registry, unused } = readRegistry(dir, extra);
+  assert.deepEqual(unused, ['gone']);
+  assert.equal(rowsOf(registry, 'cloudwatch_alarm=old-alarm')[0]?.id, 'old'); // a name the sender uses
+  const fired = {
+    at: NOW - HOUR,
+    detail: {
+      runtime: { systemd_unit: 'old.service' },
+      alert_class: 'job_failed',
+      identity_key: 'old',
+      severity: 'error',
+      severity_raw: 'error',
+    },
+  };
+  const outcome = (now: number) =>
+    sortAlerts([{ ...fired, at: now - HOUR }], registry, { ...rules, now }).firings[0]?.outcome;
+  assert.equal(outcome(NOW), 'waiting');
+  assert.equal(outcome(Date.parse('2026-01-11T01:00:00Z')), 'person');
+  const later = Date.parse('2026-01-11T01:00:00Z');
+  const ended = sortAlerts([{ ...fired, at: later - HOUR }], registry, { ...rules, now: later }).firings[0];
+  assert.equal(ended?.waitUntil, '2026-01-10'); // the run line lists it in ended_waits, which the caller fails on
+});
+
+test('an incident kept from every channel, or any alert made silent, is reported as reaching nobody', () => {
+  const registry = indexRegistry([
+    row('quiet', {
+      alerts: [
+        { name: 'intake', goes_to: 'incident', action: 'x', send: 'stored' },
+        { name: 'noisy', send: 'silent' },
+        { name: 'slow', goes_to: 'person', action: 'x', send: 'stored' },
+        { name: 'hidden', goes_to: 'person', action: 'x', send: 'silent' },
+      ],
+    }),
+    row('loud', { alerts: [{ name: 'down', goes_to: 'incident', action: 'x', send: 'page' }] }),
+    row('later', { alerts: [{ wait_until: '2026-01-10', reason: 'ages out', send: 'stored' }] }),
+  ]);
+  assert.deepEqual(unreached(registry), ['quiet/hidden', 'quiet/intake']);
 });
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.

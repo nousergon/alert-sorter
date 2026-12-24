@@ -26,7 +26,7 @@ export interface Firing {
   readonly instance: string;
   outcome: Outcome;
   reason: string;
-  /** For `waiting`: the date its known wait runs through. */
+  /** For `waiting`: the date its known wait runs through. For `person`: the date of a wait that has ended. */
   waitUntil?: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
@@ -185,9 +185,11 @@ function place(
 ): { outcome: Outcome; reason: string; waitUntil?: string } {
   // The closest name wins: the class, then the source, then the exception for all other alerts.
   // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
-  const exception = [...names.filter(Boolean), ''].flatMap((name) =>
-    component.exceptions.filter((entry) => entry.name === name && !(entry.wait && rules.now >= waitEnd(entry.wait))),
-  )[0];
+  const named = [...names.filter(Boolean), ''].flatMap((name) =>
+    component.exceptions.filter((entry) => entry.name === name),
+  );
+  const exception = named.filter((entry) => !(entry.wait && rules.now >= waitEnd(entry.wait)))[0];
+  const ended = named.find((entry) => entry.wait && rules.now >= waitEnd(entry.wait))?.wait;
   if (exception?.wait) {
     const { until, reason } = exception.wait;
     const end = waitEnd(exception.wait);
@@ -208,6 +210,13 @@ function place(
     return {
       outcome: exception.outcome,
       reason: `its registry row says: ${exception.action || 'no first step given'}`,
+    };
+  // A wait that ended where no fix can be drafted must not fall back to unrouted, where nobody sees it end.
+  if (ended && !rules.servedRepos.includes(component.repo))
+    return {
+      outcome: 'person',
+      reason: `its known wait ended with ${ended.until} (${ended.reason}): move or retire the component`,
+      waitUntil: ended.until,
     };
   if (!rules.servedRepos.includes(component.repo))
     return {
