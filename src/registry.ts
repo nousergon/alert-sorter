@@ -42,13 +42,25 @@ const RUNTIME_FIELDS = [
   'cloudwatch_alarm',
 ];
 
-export function readRegistry(folder: string): Registry {
+/**
+ * `extra`: alert entries, by component_id, for rows whose own file can't be changed (its repository is frozen until it
+ * is archived). They are added after the row's own entries. `unused` names the ones that match no row.
+ */
+export function readRegistry(
+  folder: string,
+  extra: Readonly<Record<string, readonly Json[]>> = {},
+): { registry: Registry; unused: string[] } {
   const rows = readdirSync(folder)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => readRow(folder, name))
     .filter((row) => text(row.component_id) !== ''); // other files can share the folder
   if (rows.length === 0) throw new RunError('the registry has no rows');
-  return indexRegistry(rows);
+  const ids = new Set(rows.map((row) => text(row.component_id)));
+  const merged = rows.map((row) => {
+    const added = extra[text(row.component_id)];
+    return added ? { ...row, alerts: [...(row.alerts === undefined ? [] : [row.alerts].flat()), ...added] } : row;
+  });
+  return { registry: indexRegistry(merged), unused: Object.keys(extra).filter((id) => !ids.has(id)) };
 }
 
 function readRow(folder: string, name: string): Json {

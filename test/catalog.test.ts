@@ -21,7 +21,7 @@ import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
-import { indexRegistry } from '../src/registry.ts';
+import { indexRegistry, readRegistry } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
 
 const HOUR = 3600_000;
@@ -206,6 +206,31 @@ test('an open fault with no live destination is counted as undelivered, and a dr
   );
   assert.equal(undelivered(faults), 1);
   assert.equal(undelivered(faultRows(observed, new Map())), 2);
+});
+
+test('a frozen row takes its known wait from the configuration, and goes to a person, not unrouted, when the wait ends', () => {
+  const dir = folder();
+  writeFileSync(join(dir, 'old.yaml'), JSON.stringify(row('old', { owning_repo: 'frozen' })));
+  const extra = {
+    old: [{ wait_until: '2026-01-10', reason: 'ends with its repository' }],
+    gone: [{ goes_to: 'person' }],
+  };
+  const { registry, unused } = readRegistry(dir, extra);
+  assert.deepEqual(unused, ['gone']);
+  const fired = {
+    at: NOW - HOUR,
+    detail: {
+      runtime: { systemd_unit: 'old.service' },
+      alert_class: 'job_failed',
+      identity_key: 'old',
+      severity: 'error',
+      severity_raw: 'error',
+    },
+  };
+  const outcome = (now: number) =>
+    sortAlerts([{ ...fired, at: now - HOUR }], registry, { ...rules, now }).firings[0]?.outcome;
+  assert.equal(outcome(NOW), 'waiting');
+  assert.equal(outcome(Date.parse('2026-01-11T01:00:00Z')), 'person');
 });
 
 // The loader's SQL runs in CI against the runner's PostgreSQL. Elsewhere it needs a scratch database.
