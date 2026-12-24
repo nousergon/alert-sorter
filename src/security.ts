@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { type AlertRecord, isObject, type Json, RunError, text } from './log.ts';
 
 /** The lists the findings file must hold, each as returned by its own source. */
-const LISTS = ['dependabot', 'code_scanning', 'secret_scanning', 'inspector', 'patch'] as const;
+const LISTS = ['dependabot', 'code_scanning', 'secret_scanning', 'images', 'patch'] as const;
 
 /** A source's severity, as an alert. One it doesn't know is an error: a finding is never quietly downgraded. */
 const SEVERITY: Record<string, string> = {
@@ -31,10 +31,11 @@ interface Family {
 /**
  * An alert for each family of open security findings, at the run's time, like an alarm still firing: one family is
  * one repository and package (Dependabot), rule (code scanning) or secret type (secret scanning), one image
- * repository (Inspector) or one instance (patch compliance). A family that is fixed stops sending, so its issue
- * closes once it has been quiet. The file holds the open alerts of GitHub's organization endpoints, Inspector's
- * active findings and the patch compliance summaries, under `dependabot`, `code_scanning`, `secret_scanning`,
- * `inspector` and `patch`. Every list is required: a missing one would look like nothing to fix.
+ * repository (container image scans) or one instance (patch compliance). A family that is fixed stops sending, so its
+ * issue closes once it has been quiet. The file holds the open alerts of GitHub's organization endpoints, the newest
+ * container image scan of each image repository (as DescribeImageScanFindings returns it) and the patch compliance
+ * summaries, under `dependabot`, `code_scanning`, `secret_scanning`, `images` and `patch`. Every list is required: a
+ * missing one would look like nothing to fix. An image whose scan did not complete is `security_image_unscanned`.
  */
 export function readSecurity(path: string, component: string, now: number): AlertRecord[] {
   let file: unknown;
@@ -47,7 +48,7 @@ export function readSecurity(path: string, component: string, now: number): Aler
     throw new RunError(`the security findings file must hold the lists ${LISTS.join(', ')}`);
   const items = (name: (typeof LISTS)[number]) => (file[name] as unknown[]).filter(isObject);
   const families = new Map<string, Family>();
-  const add = (condition: string, key: string, severity: string, since: unknown, link: unknown) => {
+  const add = (condition: string, key: string, severity: string, since: unknown, link: unknown, n = 1) => {
     const id = `${condition}|${key}`;
     const known = families.get(id);
     const at = Date.parse(text(since));
@@ -58,12 +59,12 @@ export function readSecurity(path: string, component: string, now: number): Aler
         key,
         severity: level,
         since: Number.isNaN(at) ? now : at,
-        count: 1,
+        count: n,
         link: text(link),
       });
       return;
     }
-    known.count++;
+    known.count += n;
     if (RANK.indexOf(level) > RANK.indexOf(known.severity)) known.severity = level;
     if (at < known.since) known.since = at;
   };
@@ -95,17 +96,18 @@ export function readSecurity(path: string, component: string, now: number): Aler
       alert.created_at,
       alert.html_url,
     );
-  for (const finding of items('inspector')) {
-    const resource = Array.isArray(finding.resources) && isObject(finding.resources[0]) ? finding.resources[0] : {};
-    const details = isObject(resource.details) ? resource.details : {};
-    const image = isObject(details.awsEcrContainerImage) ? details.awsEcrContainerImage : {};
-    add(
-      'security_image',
-      text(image.repositoryName) || text(resource.id) || 'unknown image',
-      text(finding.severity),
-      finding.firstObservedAt,
-      '',
-    );
+  // A scan that did not complete is no proof that the image is clean.
+  for (const scan of items('images')) {
+    const name = text(scan.repositoryName) || 'unknown image';
+    const status = isObject(scan.imageScanStatus) ? text(scan.imageScanStatus.status) : '';
+    const findings = isObject(scan.imageScanFindings) ? scan.imageScanFindings : {};
+    if (status !== 'COMPLETE') {
+      add('security_image_unscanned', name, 'error', undefined, '');
+      continue;
+    }
+    const counts = isObject(findings.findingSeverityCounts) ? findings.findingSeverityCounts : {};
+    for (const [severity, n] of Object.entries(counts))
+      if (typeof n === 'number' && n > 0) add('security_image', name, severity, findings.imageScanCompletedAt, '', n);
   }
   for (const summary of items('patch')) {
     if (summary.Status !== 'NON_COMPLIANT') continue;

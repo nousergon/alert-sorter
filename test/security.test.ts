@@ -12,7 +12,7 @@ const file = (content: unknown) => {
   writeFileSync(path, JSON.stringify(content));
   return path;
 };
-const empty = { dependabot: [], code_scanning: [], secret_scanning: [], inspector: [], patch: [] };
+const empty = { dependabot: [], code_scanning: [], secret_scanning: [], images: [], patch: [] };
 
 test('a findings file that misses a list is a failed run, never read as nothing to fix', () => {
   const { patch: _, ...partial } = empty;
@@ -37,6 +37,14 @@ test('findings of one family make one alert at its worst severity, and an unknow
       secret_scanning: [
         { repository: { full_name: 'org/app' }, secret_type: 'aws_key', created_at: '2026-12-03T00:00:00Z' },
       ],
+      images: [
+        {
+          repositoryName: 'app',
+          imageScanStatus: { status: 'COMPLETE' },
+          imageScanFindings: { findingSeverityCounts: { HIGH: 2, MEDIUM: 3 } },
+        },
+        { repositoryName: 'worker', imageScanStatus: { status: 'FAILED' } },
+      ],
       patch: [
         { ResourceId: 'i-1', Status: 'NON_COMPLIANT', OverallSeverity: 'LOW' },
         { ResourceId: 'i-2', Status: 'COMPLIANT' },
@@ -49,6 +57,8 @@ test('findings of one family make one alert at its worst severity, and an unknow
   assert.deepEqual(Object.keys(by).sort(), [
     'security_code_scanning org/app py/x',
     'security_dependabot org/app pip/django',
+    'security_image app',
+    'security_image_unscanned worker',
     'security_patch i-1',
     'security_secret org/app aws_key',
   ]);
@@ -58,6 +68,9 @@ test('findings of one family make one alert at its worst severity, and an unknow
   assert.match(String(django?.detail.body), /2 open findings/);
   assert.equal(by['security_code_scanning org/app py/x']?.detail.severity, 'error');
   assert.equal(by['security_secret org/app aws_key']?.detail.severity, 'critical');
+  assert.match(String(by['security_image app']?.detail.body), /5 open findings/);
+  assert.equal(by['security_image app']?.detail.severity, 'error');
+  assert.equal(by['security_image_unscanned worker']?.detail.severity, 'error');
   assert.ok(
     alerts.every((a) => a.at === NOW && (a.detail.runtime as { component_id: string }).component_id === 'security'),
   );
