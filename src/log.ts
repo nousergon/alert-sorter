@@ -114,3 +114,6 @@ function parseRecord(source: string): AlertRecord | undefined {
     return undefined;
   }
 }
+
+/** Whether a record of this severity raises an alert: the one rule, for the sorter and for a check's clears. */
+export const raisesAlert = (severity: string) => severity !== 'info';

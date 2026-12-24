@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type AlertRecord, isObject, type Json, lostRecord, RunError, text } from './log.ts';
+import { type AlertRecord, isObject, type Json, lostRecord, RunError, raisesAlert, text } from './log.ts';
 
 /** A check is overdue once a whole extra run is missing. */
 const MISSED = 2;
@@ -54,12 +54,14 @@ export function readChecks(
             ...more,
           },
         });
+      // Only an alert is still raised: an accepted result is information, and clears what it raised before.
+      const alerting = raised.filter(([, severity]) => raisesAlert(severity)).map(([condition]) => condition);
       if (raised[0]?.[0] !== 'check_overdue') {
         clear('check_overdue');
         settled.add(`${check}:`);
         // A finding condition is known only to the result that raised it, so this clears each one it no longer raises.
-        clear(FINDINGS, { raised: raised.map(([condition]) => condition) });
-        if (!raised.some(([condition, severity]) => condition === 'check_failed' && severity !== 'info')) {
+        clear(FINDINGS, { raised: alerting });
+        if (!alerting.includes('check_failed')) {
           settled.add(check);
           clear('check_failed');
         }

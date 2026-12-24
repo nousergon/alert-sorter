@@ -19,7 +19,7 @@ import {
 import { readChecks } from '../src/checks.ts';
 import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
-import { readRecords } from '../src/log.ts';
+import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
@@ -526,4 +526,39 @@ test('a fault opened before the window and cleared inside it closes its stored e
     ].join('\n'),
   );
   assert.equal(query("SELECT closed FROM alerts.load WHERE run = 'r2'"), '4');
+});
+
+test('an acknowledged finding clears its stored episode', needsDatabase, () => {
+  // Near the clock: the loader keeps no event older than 90 days.
+  const at = (h: number) => Date.now() - 20 * HOUR + h * HOUR;
+  const registry = indexRegistry([row('job')]);
+  const checks = folder();
+  mkdirSync(join(checks, 'job'));
+  const findings = [
+    { key: 'a', detail: 'failed' },
+    { key: '/', detail: 'full', condition: 'disk_full' },
+  ];
+  const sorted = (h: number, more: Json) => {
+    const result = { check_id: 'job', status: 'error', ran_at: iso(at(h)), cadence_minutes: 60, findings, ...more };
+    writeFileSync(join(checks, 'job', 'latest.json'), JSON.stringify(result));
+    const clock = at(h) + 60_000;
+    const check = readChecks(checks, new Set(), clock);
+    const records = [...tagged('checks', check.alerts), ...check.clears].sort((a, b) => a.at - b.at);
+    const { observed } = sortAlerts(records, registry, { ...rules, now: clock });
+    return [eventRows(observed), faultRows(observed, new Map()), clearRows(observed)] as const;
+  };
+  const { load, query } = database();
+  load('r1', at(-1), ...sorted(0, {}));
+  assert.equal(
+    query("SELECT string_agg(condition, ',' ORDER BY condition) FROM alerts.fault WHERE state = 'open'"),
+    'check_failed,disk_full',
+  );
+  // The same bad result, now accepted by a person: it is information, so neither alert is still raised.
+  const [events, faults, clears] = sorted(3, { acknowledged_reason: 'known' });
+  assert.deepEqual(faults, []);
+  load('r2', at(2), events, faults, clears);
+  assert.equal(
+    query("SELECT string_agg(condition || '|' || close_reason, ',' ORDER BY condition) FROM alerts.fault"),
+    'check_failed|cleared,disk_full|cleared',
+  );
 });

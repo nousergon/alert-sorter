@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { type AlertRecord, type Json, text } from './log.ts';
+import { type AlertRecord, type Json, raisesAlert, text } from './log.ts';
 import { type Component, type Registry, rowsOf, runtimeKey, type Wait } from './registry.ts';
 
 export type Outcome = 'incident' | 'fix-alert' | 'fix' | 'person' | 'waiting';
@@ -82,7 +82,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       observed.push({ ...seen, ...(firing && { firing }) });
       continue;
     }
-    if (severity === 'info') {
+    if (!raisesAlert(severity)) {
       informational++;
       observed.push(seen);
       continue;
