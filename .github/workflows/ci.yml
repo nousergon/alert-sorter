@@ -30,10 +30,6 @@ jobs:
           node-version-file: package.json
           cache: npm
       - run: npm ci --ignore-scripts
-      - name: Start the runner's own PostgreSQL, for the test of sql/catalog.sql
-        run: sudo systemctl start postgresql.service && sudo -u postgres createuser --superuser "$USER"
       - run: npm run check
-        env:
-          ALERT_SORTER_TEST_DSN: dbname=postgres
       - name: No secrets or deployment facts
         uses: nousergon/nousergon-lib/.github/actions/gitleaks@098827c97d5261cd4cae8338224763164c4ea0b4

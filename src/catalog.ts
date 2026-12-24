@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { type AlertRecord, isObject, type Json, text } from './log.ts';
 import type { Firing, Observed, Outcome } from './sort.ts';
 
-/** One row of `alerts.event` (sql/catalog.sql), without `fault_id`: the loader finds the episode. */
+/** One row of `alerts.event` (nousergon_lib.alerts_catalog), without `fault_id`: the loader finds the episode. */
 export interface EventRow {
   source: string;
   source_id: string;
@@ -75,7 +75,7 @@ export const tagged = (source: string, records: readonly AlertRecord[]): AlertRe
           ...record,
           seen: {
             source,
-            // The loader finds a check's finding episodes by this shape: `<condition>:<check>:<condition>@` (sql/catalog.sql).
+            // The loader finds a check's finding episodes by this shape: `<condition>:<check>:<condition>@` (nousergon_lib.alerts_catalog).
             id: `${text(record.detail.alert_class) || text(record.detail.source)}:${text(record.detail.identity_key)}@${iso(record.at)}`,
           },
         },
