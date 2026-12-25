@@ -4,17 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readAlarms } from '../src/alarms.ts';
-import {
-  type ClearRow,
-  clearRows,
-  type EventRow,
-  eventRows,
-  type FaultRow,
-  faultRows,
-  tagged,
-  undelivered,
-  writeCatalog,
-} from '../src/catalog.ts';
+import { clearRows, eventRows, faultRows, tagged, undelivered } from '../src/catalog.ts';
 import { readChecks } from '../src/checks.ts';
 import { readCrucible } from '../src/crucible.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
@@ -434,6 +424,28 @@ test('an acknowledged finding is written as a clear of its failure and its findi
     { component: 'job', condition: 'check_overdue', cleared_at: cleared },
     { component: 'job', condition: null, cleared_at: cleared, check: 'job', raised: [] },
     { component: 'job', condition: 'check_failed', cleared_at: cleared },
+  ]);
+});
+
+test('a finding condition that stops while another stays raised is cleared, and the clear names the one still raised', () => {
+  const at = (h: number) => NOW - 20 * HOUR + h * HOUR;
+  const registry = indexRegistry([row('job')]);
+  const checks = folder();
+  mkdirSync(join(checks, 'job'));
+  const disk = { key: '/', detail: 'full', condition: 'disk_full' };
+  const memory = { key: 'mem', detail: 'low', condition: 'memory_low' };
+  const sorted = (h: number, findings: Json[]) => {
+    const result = { check_id: 'job', status: 'attention', ran_at: iso(at(h)), cadence_minutes: 60, findings };
+    writeFileSync(join(checks, 'job', 'latest.json'), JSON.stringify(result));
+    const clock = at(h) + 60_000;
+    const check = readChecks(checks, clock);
+    const records = [...tagged('checks', check.alerts), ...check.clears].sort((a, b) => a.at - b.at);
+    return clearRows(sortAlerts(records, registry, { ...rules, now: clock }).observed);
+  };
+  sorted(0, [disk, memory]);
+  const finding = sorted(3, [disk]).filter((clear) => clear.check);
+  assert.deepEqual(finding, [
+    { component: 'job', condition: null, cleared_at: iso(at(3)), check: 'job', raised: ['disk_full'] },
   ]);
 });
 
