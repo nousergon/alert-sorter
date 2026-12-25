@@ -84,10 +84,11 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     const seen = { record, component: name, condition: condition || 'unnamed', severity };
     // A retired row closes its episodes under every name they can be stored under: the row's id, where they opened
     // while it was in service, and the sender's own name, where they opened before it had a row. The id is left out
-    // when a row in service now answers to it, so a retirement never closes a live component's episode.
-    if (component?.retired) {
-      const live = rowsOf(registry, component.id).some((row) => !row.retired);
-      for (const stored of new Set([runtime, ...(live ? [] : [component.id])]))
+    // when a row in service now answers to it, so a retirement never closes a live component's episode. Every retired
+    // row that answers to the name closes its own.
+    if (components.length && components.every((row) => row.retired)) {
+      const ids = components.map((row) => row.id).filter((id) => !rowsOf(registry, id).some((row) => !row.retired));
+      for (const stored of new Set([runtime, ...ids]))
         if (stored) observed.push({ ...seen, component: stored, retired: true });
       continue;
     }
