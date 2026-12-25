@@ -107,6 +107,7 @@ export function indexRegistry(rows: readonly Json[]): Registry {
   return new Map(
     [...found].map(([key, all]) => {
       const live = all.filter(({ component }) => !component.retired);
+      // Rows that are all retired all answer: the alert is no fault, and each row's episodes close.
       const entries = live.length ? live : all;
       return [
         key,

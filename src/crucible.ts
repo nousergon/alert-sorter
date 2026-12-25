@@ -2,14 +2,18 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AlertRecord, isObject, type Json, lostRecord, RunError, text } from './log.ts';
 
+/** Crucible's incident records: `<trading day>/<incident>.json`. Its other files there, such as the daily notice's
+ * send markers under `daily-notice/`, are no alert. */
+const INCIDENT = /^\d{4}-\d{2}-\d{2}[/\\][^/\\]+\.json$/;
+
 /**
  * An alert for each Crucible alert record last seen in the window. Crucible keeps one record per incident,
  * `<trading day>/<incident>.json`, and rewrites it while the incident stays open, so one seen before the window
  * has gone quiet. Its pages reach a person without passing the alert log.
  */
 export function readCrucible(folder: string, from: number, now: number): AlertRecord[] {
-  const files = (readdirSync(folder, { recursive: true }) as string[]).filter((name) => name.endsWith('.json')).sort();
-  // An empty copy looks like good news.
+  const files = (readdirSync(folder, { recursive: true }) as string[]).filter((name) => INCIDENT.test(name)).sort();
+  // An empty copy looks like good news, and so does a layout this no longer reads.
   if (files.length === 0) throw new RunError('the Crucible folder holds no alert record');
   return files.flatMap((name): AlertRecord[] => {
     let row: unknown;
