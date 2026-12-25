@@ -104,6 +104,9 @@ test('a Crucible record last seen before the window is quiet, a deliberate exerc
   record('open.json');
   record('old.json', { last_observed_utc: iso(FROM - HOUR) });
   record('drill.json', { synthetic: true });
+  // The daily notice's send marker shares the folder and is no alert record.
+  mkdirSync(join(dir, 'daily-notice'));
+  writeFileSync(join(dir, 'daily-notice', '2026-01-01.json'), '{}');
   const { firings, observed } = sortAlerts(
     readCrucible(dir, FROM, NOW),
     indexRegistry([row('evaluator', { origin: 'crucible' })]),
@@ -121,6 +124,10 @@ test('a Crucible record last seen before the window is quiet, a deliberate exerc
     ],
   );
   assert.throws(() => readCrucible(folder(), FROM, NOW), /no alert record/);
+  const markersOnly = folder();
+  mkdirSync(join(markersOnly, 'daily-notice'));
+  writeFileSync(join(markersOnly, 'daily-notice', '2026-01-01.json'), '{}');
+  assert.throws(() => readCrucible(markersOnly, FROM, NOW), /no alert record/);
 });
 
 test('a record read twice is stored once, even without an id, and keeps the channels it was sent to', () => {

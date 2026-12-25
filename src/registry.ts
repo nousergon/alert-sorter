@@ -107,7 +107,8 @@ export function indexRegistry(rows: readonly Json[]): Registry {
   return new Map(
     [...found].map(([key, all]) => {
       const live = all.filter(({ component }) => !component.retired);
-      const entries = live.length ? live : all;
+      // Rows that are all retired say one thing, whichever answers: the alert is no fault.
+      const entries = live.length ? live : all.slice(0, 1);
       return [
         key,
         entries

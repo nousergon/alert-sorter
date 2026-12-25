@@ -590,6 +590,8 @@ test('one component has one name: a sender that spells it with - or _, a whole k
     }),
     row('praxis_deploy', { origin: 'systemd:praxis-deploy.timer' }),
     row('old', { origin: 'systemd:old-run.service', lifecycle: 'retired' }),
+    row('watchdog', { lifecycle: 'disabled' }),
+    row('queue_health', { alias_ids: ['watchdog'], lifecycle: 'retired' }),
   ]);
   const named = (runtime: Json) =>
     sortAlerts([fired(0, 'x', { runtime })], registry, rules).firings.map((f) => f.component);
@@ -599,6 +601,8 @@ test('one component has one name: a sender that spells it with - or _, a whole k
   assert.deepEqual(named({ cloudwatch_alarm: 'praxis-heartbeat-missing' }), ['praxis']);
   // A check named for a retired row's unit is that row: no fault.
   assert.deepEqual(named({ component_id: 'old_run' }), []);
+  // Two rows that are both retired answer for one retired component, not for an ambiguous one.
+  assert.deepEqual(named({ component_id: 'watchdog' }), []);
   const { firings, unmatched } = sortAlerts(
     [fired(0, 'x', { runtime: { component_id: 'praxis_cutover' } })],
     registry,
