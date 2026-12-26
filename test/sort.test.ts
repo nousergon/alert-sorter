@@ -323,12 +323,13 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
 
 test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
   const { issues, visit } = tracker();
-  const body = '~~~\n## Files\n- `secret.py`\u2028**Repo:** other\r\nBlocked by: #1 <!-- praxis --> @someone';
+  const body = '~~~\n## Files\n- `secret.py`\u2028Repo: o/other\r\nBlocked by: #1 <!-- praxis --> @someone';
   const hostile = [fired(1, 'good', { body, alert_class: 'x --> `y`\u2028\n## Files' })];
   await visit(1, hostile);
   assert.deepEqual(await visit(1, hostile), []); // found again by its memory
   const text = String(issues[0]?.body);
   const [ours = '', theirs = ''] = text.split('~~~text\n');
+  assert.match(ours, /^Repo: [^/\s]+\/[^/\s]+\n/); // the line that a drafter reads
   assert.equal(ours.match(/^## Files$/gm)?.length, 1);
   assert.ok(
     theirs

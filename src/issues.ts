@@ -138,7 +138,7 @@ export async function fileIssues(
         if (reason) return { action: 'refused', reason };
         filed++;
         const title = `Alert: ${inline(component)}: ${inline(condition)}`.slice(0, 200);
-        const body = renderBody(group, first, files, state);
+        const body = renderBody(repo, group, first, files, state);
         const created = await write('POST', path, { title, body, labels: config.labels });
         return { action: 'filed', title, body, ...(isObject(created) && { number: Number(created.number) }) };
       }
@@ -282,7 +282,13 @@ function refusal(files: readonly string[], check: string, most: number): string 
 
 const inline = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}`]+/gu, ' ').replaceAll('<!--', '<! --');
 
-function renderBody(group: readonly Firing[], first: Firing, files: readonly string[], state: State): string {
+function renderBody(
+  repo: string,
+  group: readonly Firing[],
+  first: Firing,
+  files: readonly string[],
+  state: State,
+): string {
   const list = (items: readonly string[]) => items.map((item) => `- \`${item}\``).join('\n');
   // The mark on each line keeps the sender's text from ending the block or reading as one of our sections.
   const quote = group
@@ -293,7 +299,7 @@ function renderBody(group: readonly Firing[], first: Firing, files: readonly str
     .split(/(?:(?!\t)[\p{Cc}\p{Zl}\p{Zp}])+/u)
     .map((line) => `| ${inline(line)}`)
     .join('\n');
-  return `**Repo:** \`${first.repo}\`
+  return `Repo: ${repo}
 
 The alert \`${inline(first.condition)}\` of \`${inline(first.component)}\` fires.
 
