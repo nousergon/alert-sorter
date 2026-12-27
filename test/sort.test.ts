@@ -217,7 +217,7 @@ test('the issue quotes only the failed invocation of the service behind the time
   assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
   assert.match(
     String(issues[0]?.body),
-    /## Alert text.*## Log of the failed run\n\n~~~text\n\| unknown run\n\| gear stuck\n\| stopped\n~~~/s,
+    /## Alert text.*## Log of the failed run\n\n~~~text\n\| gear stuck\n\| stopped\n~~~/s,
   );
 });
 
@@ -233,6 +233,13 @@ test('a missing log leaves the drafter off the issue and reopening keeps its lab
   await visit(27, [fired(26 * HOUR, 'good')], config);
   assert.match(String(comments.at(-1)), /Reopened:.*~~~text\n\| new failure\n~~~/s);
   assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
+  await visit(51, []);
+  lines = undefined;
+  await visit(53, [fired(52 * HOUR, 'good')], config);
+  assert.match(
+    String(comments.at(-1)),
+    /Reopened:.*The log holds nothing about this failure\. A person has to look\./s,
+  );
 });
 
 test('the newest log text cannot end its block or start a hidden comment', async () => {

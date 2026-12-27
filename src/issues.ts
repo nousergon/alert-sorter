@@ -8,6 +8,7 @@ export interface IssueConfig {
   readonly tracker: string;
   /** The first one finds the issues again, so no person may remove it. */
   readonly labels: readonly string[];
+  /** Added to the first label alone when the failed run has no service output. */
   readonly person_labels?: readonly string[];
   readonly max_new: number;
   readonly max_files: number;

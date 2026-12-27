@@ -83,7 +83,7 @@ alerts:
 
 The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to read them, for a dry run) and to read the files of each repository in `served_repos`. Those have the same owner as the tracker. Issues quote alert text and the log may hold private text, so the tracker must be a private repository.
 
-With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run, up to 6,000 characters. A template uses the instance that failed last. The lines include systemd's messages about the service. A line is left out for its invocation ID only when it and the failure both have one and they differ. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log has no lines for the failure, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
+With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
 
 One component and condition has one issue:
 

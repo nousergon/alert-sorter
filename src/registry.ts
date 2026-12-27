@@ -5,6 +5,7 @@ import { isObject, type Json, RunError, text } from './log.ts';
 
 export interface Component {
   readonly id: string;
+  /** The service named by a systemd origin, including the service behind a timer. */
   readonly unit?: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];

@@ -32,6 +32,7 @@ interface Config {
   incidents?: string;
   /** The cloud alarms and their history for the window, in one JSON file. Left out: not read. */
   alarms?: string;
+  /** Journal events for issues, from one filter-log-events export. */
   units?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;

@@ -16,6 +16,7 @@ export interface Rules {
 
 /** One firing of one condition. */
 export interface Firing {
+  /** The component's service as registered, which may be a template. */
   readonly unit?: string;
   readonly component: string;
   /** The item it is in: its own condition, or the one it was folded into. */

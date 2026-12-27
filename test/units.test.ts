@@ -24,26 +24,24 @@ test('a long run keeps its newest 50 lines in time order', (t) => {
   assert.deepEqual(readUnits(file(t, { events: events.reverse() }))(run._SYSTEMD_UNIT), lines.slice(-50));
 });
 
-test('a failure or line without an invocation id does not lose the output before it', (t) => {
+test('a failure without an invocation id cannot borrow output from an earlier run', (t) => {
   const UNIT = 'mill.service';
   const service = { _SYSTEMD_UNIT: UNIT };
   const before = [
     event(1, { ...service, _SYSTEMD_INVOCATION_ID: 'one', MESSAGE: 'jammed' }),
-    event(2, { ...service, MESSAGE: 'no id' }),
+    event(2, { UNIT, INVOCATION_ID: 'one', MESSAGE: 'failed earlier', MESSAGE_ID: failed }),
   ];
   const unnamed = [...before, event(3, { UNIT, MESSAGE: 'stopped', MESSAGE_ID: failed })];
-  assert.deepEqual(readUnits(file(t, { events: unnamed }))(UNIT), ['jammed', 'no id', 'stopped']);
-  const named = [...before, event(3, { UNIT, INVOCATION_ID: 'two', MESSAGE: 'stopped', MESSAGE_ID: failed })];
-  assert.deepEqual(readUnits(file(t, { events: named }))(UNIT), ['no id', 'stopped']);
+  assert.equal(readUnits(file(t, { events: unnamed }))(UNIT), undefined);
 });
 
-test('systemd messages alone are not reported as a missing log', (t) => {
+test('systemd messages alone cannot stand in for service output', (t) => {
   const run = { UNIT: 'mill.service', INVOCATION_ID: 'two' };
   const events = [
     event(1, { ...run, MESSAGE: 'starting' }),
     event(2, { ...run, MESSAGE: 'stopped', MESSAGE_ID: failed }),
   ];
-  assert.deepEqual(readUnits(file(t, { events }))(run.UNIT), ['starting', 'stopped']);
+  assert.equal(readUnits(file(t, { events }))(run.UNIT), undefined);
 });
 
 test('a template keeps systemd messages alongside output from only the instance that failed last', (t) => {

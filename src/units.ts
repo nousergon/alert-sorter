@@ -9,6 +9,7 @@ interface Entry {
   run: string;
   message: string;
   failed: boolean;
+  fromUnit: boolean;
 }
 
 export type Units = (unit: string) => string[] | undefined;
@@ -33,12 +34,14 @@ export function readUnits(path: string): Units {
     }
     if (!isObject(entry) || !isObject(entry.body)) continue;
     const body = entry.body;
-    const unit = text(body.UNIT ?? body._SYSTEMD_UNIT);
+    const fromUnit = !('UNIT' in body);
+    const unit = text(fromUnit ? body._SYSTEMD_UNIT : body.UNIT);
     if (!unit || typeof body.MESSAGE !== 'string') continue;
     entries.push({
       at: event.timestamp,
       unit,
-      run: text(body.INVOCATION_ID ?? body._SYSTEMD_INVOCATION_ID),
+      fromUnit,
+      run: text('INVOCATION_ID' in body ? body.INVOCATION_ID : body._SYSTEMD_INVOCATION_ID),
       message: body.MESSAGE,
       failed: FAILURES.includes(text(body.MESSAGE_ID)),
     });
@@ -48,11 +51,11 @@ export function readUnits(path: string): Units {
     const failure = entries.findLast(
       ({ failed, unit }) => failed && (unit === name || unit.replace(/@.+\.service$/, '@.service') === name),
     );
-    if (!failure) return undefined;
+    if (!failure?.run) return undefined;
     const lines = entries.filter(
-      ({ at, unit, run, message }) =>
-        message && unit === failure.unit && at <= failure.at && (!run || !failure.run || run === failure.run),
+      ({ at, unit, run, message }) => message && unit === failure.unit && at <= failure.at && run === failure.run,
     );
-    return lines.length ? lines.slice(-50).map(({ message }) => message) : undefined;
+    if (!lines.some(({ fromUnit }) => fromUnit)) return undefined;
+    return lines.slice(-50).map(({ message }) => message);
   };
 }
