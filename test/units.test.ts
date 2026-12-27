@@ -24,24 +24,26 @@ test('a long run keeps its newest 50 lines in time order', (t) => {
   assert.deepEqual(readUnits(file(t, { events: events.reverse() }))(run._SYSTEMD_UNIT), lines.slice(-50));
 });
 
-test('a failure without an invocation id cannot borrow output from the previous run', (t) => {
+test('a failure or line without an invocation id does not lose the output before it', (t) => {
   const UNIT = 'mill.service';
-  const events = [
-    event(1, { _SYSTEMD_UNIT: UNIT, _SYSTEMD_INVOCATION_ID: 'one', MESSAGE: 'jammed' }),
-    event(2, { UNIT, INVOCATION_ID: 'one', MESSAGE: 'stopped', MESSAGE_ID: failed }),
-    event(3, { UNIT, MESSAGE: 'stopped again', MESSAGE_ID: failed }),
+  const service = { _SYSTEMD_UNIT: UNIT };
+  const before = [
+    event(1, { ...service, _SYSTEMD_INVOCATION_ID: 'one', MESSAGE: 'jammed' }),
+    event(2, { ...service, MESSAGE: 'no id' }),
   ];
-  assert.equal(readUnits(file(t, { events }))(UNIT), undefined);
+  const unnamed = [...before, event(3, { UNIT, MESSAGE: 'stopped', MESSAGE_ID: failed })];
+  assert.deepEqual(readUnits(file(t, { events: unnamed }))(UNIT), ['jammed', 'no id', 'stopped']);
+  const named = [...before, event(3, { UNIT, INVOCATION_ID: 'two', MESSAGE: 'stopped', MESSAGE_ID: failed })];
+  assert.deepEqual(readUnits(file(t, { events: named }))(UNIT), ['no id', 'stopped']);
 });
 
-test('systemd messages alone do not count as output from the failed run', (t) => {
+test('systemd messages alone are not reported as a missing log', (t) => {
   const run = { UNIT: 'mill.service', INVOCATION_ID: 'two' };
   const events = [
-    event(1, { _SYSTEMD_UNIT: run.UNIT, _SYSTEMD_INVOCATION_ID: 'one', MESSAGE: 'jammed' }),
-    event(2, { ...run, MESSAGE: 'starting' }),
-    event(3, { ...run, MESSAGE: 'stopped', MESSAGE_ID: failed }),
+    event(1, { ...run, MESSAGE: 'starting' }),
+    event(2, { ...run, MESSAGE: 'stopped', MESSAGE_ID: failed }),
   ];
-  assert.equal(readUnits(file(t, { events }))(run.UNIT), undefined);
+  assert.deepEqual(readUnits(file(t, { events }))(run.UNIT), ['starting', 'stopped']);
 });
 
 test('a template keeps systemd messages alongside output from only the instance that failed last', (t) => {

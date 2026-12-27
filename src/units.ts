@@ -9,7 +9,6 @@ interface Entry {
   run: string;
   message: string;
   failed: boolean;
-  fromUnit: boolean;
 }
 
 export type Units = (unit: string) => string[] | undefined;
@@ -41,7 +40,6 @@ export function readUnits(path: string): Units {
       unit,
       run: text(body.INVOCATION_ID ?? body._SYSTEMD_INVOCATION_ID),
       message: body.MESSAGE,
-      fromUnit: !('UNIT' in body),
       failed: FAILURES.includes(text(body.MESSAGE_ID)),
     });
   }
@@ -50,11 +48,11 @@ export function readUnits(path: string): Units {
     const failure = entries.findLast(
       ({ failed, unit }) => failed && (unit === name || unit.replace(/@.+\.service$/, '@.service') === name),
     );
-    if (!failure?.run) return undefined;
+    if (!failure) return undefined;
     const lines = entries.filter(
-      ({ at, unit, run, message }) => message && unit === failure.unit && at <= failure.at && run === failure.run,
+      ({ at, unit, run, message }) =>
+        message && unit === failure.unit && at <= failure.at && (!run || !failure.run || run === failure.run),
     );
-    if (!lines.some(({ fromUnit }) => fromUnit)) return undefined;
-    return lines.slice(-50).map(({ message }) => message);
+    return lines.length ? lines.slice(-50).map(({ message }) => message) : undefined;
   };
 }

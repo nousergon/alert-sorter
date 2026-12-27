@@ -217,7 +217,7 @@ test('the issue quotes only the failed invocation of the service behind the time
   assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
   assert.match(
     String(issues[0]?.body),
-    /## Alert text.*## Log of the failed run\n\n~~~text\n\| gear stuck\n\| stopped\n~~~/s,
+    /## Alert text.*## Log of the failed run\n\n~~~text\n\| unknown run\n\| gear stuck\n\| stopped\n~~~/s,
   );
 });
 
