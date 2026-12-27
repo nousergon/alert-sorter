@@ -16,6 +16,8 @@ export interface Rules {
 
 /** One firing of one condition. */
 export interface Firing {
+  /** The component's service as registered, which may be a template. */
+  readonly unit?: string;
   readonly component: string;
   /** The item it is in: its own condition, or the one it was folded into. */
   condition: string;
@@ -122,6 +124,7 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       ...(fault || !component
         ? { outcome: 'fix-alert' as const, reason: fault }
         : place(component, [text(detail.alert_class), text(detail.source)], rules)),
+      ...(component?.unit && { unit: component.unit }),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
       check: component?.check ?? '',

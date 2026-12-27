@@ -9,6 +9,7 @@ import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { type RowAddition, readRegistry, unreached } from './registry.ts';
 import { sortAlerts, summarize } from './sort.ts';
+import { readUnits } from './units.ts';
 
 const HOUR = 3600_000;
 
@@ -31,6 +32,8 @@ interface Config {
   incidents?: string;
   /** The cloud alarms and their history for the window, in one JSON file. Left out: not read. */
   alarms?: string;
+  /** Journal events for issues, from one filter-log-events export. */
+  units?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;
   /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
@@ -53,11 +56,30 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   checks: 'string',
   incidents: 'string',
   alarms: 'string',
+  units: 'string',
   crucible: 'string',
   catalog: 'string',
-  issues: { tracker: 'string', labels: 'list', max_new: 'number', max_files: 'number', dry_run: 'boolean' },
+  issues: {
+    tracker: 'string',
+    labels: 'list',
+    person_labels: 'list',
+    max_new: 'number',
+    max_files: 'number',
+    dry_run: 'boolean',
+  },
 };
-const OPTIONAL = ['rows', 'watchers', 'checks', 'incidents', 'alarms', 'crucible', 'catalog', 'issues'];
+const OPTIONAL = [
+  'rows',
+  'watchers',
+  'checks',
+  'incidents',
+  'alarms',
+  'crucible',
+  'catalog',
+  'issues',
+  'units',
+  'person_labels',
+];
 
 function isPattern(value: unknown): boolean {
   try {
@@ -144,6 +166,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     now,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
+  const units = config.units ? readUnits(config.units) : undefined;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
   const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
@@ -152,6 +175,7 @@ export async function run(config: Config, now: number): Promise<Json> {
         settled: checks.settled,
         runId,
         call: github(),
+        ...(units && { units }),
       })
     : { steps: [], live: new Map<string, string>() };
   const events = eventRows(observed);
@@ -202,6 +226,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     events: events.length,
     faults: faults.length,
     undelivered: undelivered(faults),
+    ...(units && { log_missing: steps.filter((step) => step.log === 'missing').length }),
     dry_run: config.issues?.dry_run ?? true,
     issues: Object.fromEntries([...Map.groupBy(steps, ({ action }) => action)].map(([a, all]) => [a, all.length])),
   };

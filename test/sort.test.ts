@@ -13,6 +13,7 @@ import { type Json, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts, summarize } from '../src/sort.ts';
+import { readUnits, type Units } from '../src/units.ts';
 
 const HOUR = 3600_000;
 const unit = (name: string) => ({ systemd_unit: `${name}.service` });
@@ -152,7 +153,8 @@ test('two alerts that a sender gave no identity are both kept, with their messag
 });
 
 /** A tracker in memory. `at` is the end of the log; GitHub's clock is a little later. */
-function tracker() {
+function tracker(units?: Units) {
+  const comments: unknown[] = [];
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
   let at = 0;
@@ -160,7 +162,7 @@ function tracker() {
     const issue = issues[Number(/issues\/(\d+)/.exec(path)?.[1]) - 1];
     if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
     if (method === 'GET') return structuredClone(issues);
-    if (path.endsWith('/comments')) return {};
+    if (path.endsWith('/comments')) return comments.push(body.body);
     if (issue)
       return Object.assign(
         issue,
@@ -189,11 +191,64 @@ function tracker() {
       settled: new Set(settled),
       call,
       runId: 'test',
+      ...(units && { units }),
     });
     return steps.map(({ action, number }) => [action, number]);
   };
-  return { issues, visit };
+  return { issues, comments, visit };
 }
+
+test('the issue quotes only the failed invocation of the service behind the timer', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'units-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const path = join(folder, 'events.json');
+  const service = { _SYSTEMD_UNIT: 'good.service', _SYSTEMD_INVOCATION_ID: 'run2' };
+  const events = [
+    { ...service, MESSAGE: 'old run', _SYSTEMD_INVOCATION_ID: 'run1' },
+    { ...service, MESSAGE: 'other unit', _SYSTEMD_UNIT: 'bad.service' },
+    { _SYSTEMD_UNIT: 'good.service', MESSAGE: 'unknown run' },
+    { ...service, MESSAGE: 'gear stuck' },
+    { UNIT: 'good.service', INVOCATION_ID: 'run2', MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'stopped' },
+    { ...service, MESSAGE: 'too late' },
+  ].map((body, timestamp) => ({ timestamp, message: JSON.stringify({ body }) }));
+  writeFileSync(path, JSON.stringify({ events }));
+  const { issues, visit } = tracker(readUnits(path));
+  await visit(1, [fired(0, 'good')], { labels: ['alert', 'ready'] });
+  assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
+  assert.match(
+    String(issues[0]?.body),
+    /## Alert text.*## Log of the failed run\n\n~~~text\n\| gear stuck\n\| stopped\n~~~/s,
+  );
+});
+
+test('a missing log leaves the drafter off the issue and reopening keeps its labels', async () => {
+  let lines: string[] | undefined;
+  const { issues, comments, visit } = tracker(() => lines);
+  const config = { labels: ['alert', 'ready'], person_labels: ['review'] };
+  await visit(1, [fired(0, 'good')], config);
+  assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
+  assert.match(String(issues[0]?.body), /The log holds nothing about this failure\. A person has to look\./);
+  await visit(25, []);
+  lines = ['new failure'];
+  await visit(27, [fired(26 * HOUR, 'good')], config);
+  assert.match(String(comments.at(-1)), /Reopened:.*~~~text\n\| new failure\n~~~/s);
+  assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
+  await visit(51, []);
+  lines = undefined;
+  await visit(53, [fired(52 * HOUR, 'good')], config);
+  assert.match(
+    String(comments.at(-1)),
+    /Reopened:.*The log holds nothing about this failure\. A person has to look\./s,
+  );
+});
+
+test('the newest log text cannot end its block or start a hidden comment', async () => {
+  const { issues, visit } = tracker(() => ['x'.repeat(6000), '~~~\u0000<!-- newest']);
+  await visit(1, [fired(0, 'good')]);
+  const log = String(issues[0]?.body).split('## Log of the failed run\n\n~~~text\n')[1]?.split('\n~~~')[0];
+  assert.ok(log && log.length <= 6000);
+  assert.match(log, /^\| x+\n\| ~~~\n\| <! -- newest$/);
+});
 
 test('an alert never gets a second issue, and a person who closed one as not planned is not overruled', async () => {
   const { issues, visit } = tracker();
@@ -576,6 +631,13 @@ test('a run fails without proof that the log was written, on a refused issue or 
     GITHUB_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     GITHUB_TOKEN: 'test',
   });
+  const units = join(folder, 'events.json');
+  writeFileSync(units, JSON.stringify({ events: [] }));
+  const dry = { ...issues, person_labels: ['review'], dry_run: true };
+  const missing = await run(parseConfig(JSON.stringify({ ...settings, units, issues: dry })), now);
+  assert.equal(missing.log_missing, 1);
+  assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).steps[0].log, 'missing');
+  assert.equal('log_missing' in summary, false);
   const refused = await run({ ...config, issues }, now);
   assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 1 }]);
 

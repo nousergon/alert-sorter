@@ -6,6 +6,7 @@ One row per module. A new module adds its row.
 | ------------------ | ----------------------------------------------------------------------------------------------- |
 | `src/main.ts`      | One run: read the settings, sort, file, write the report, log one line, exit 1 on failure       |
 | `src/log.ts`       | Reading alert records from the log folder                                                       |
+| `src/units.ts`     | Matching service output to the newest failed systemd invocation in the journal                  |
 | `src/checks.ts`    | Turning a bad or overdue check result into an alert record                                      |
 | `src/incidents.ts` | Turning each incident that is not closed, or a list that can't be trusted, into an alert record |
 | `src/registry.ts`  | Which component sent a record                                                                   |
