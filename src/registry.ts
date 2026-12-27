@@ -5,6 +5,7 @@ import { isObject, type Json, RunError, text } from './log.ts';
 
 export interface Component {
   readonly id: string;
+  readonly unit?: string;
   readonly repo: string;
   readonly sourcePaths: readonly string[];
   readonly check: string;
@@ -91,7 +92,11 @@ export function indexRegistry(rows: readonly Json[]): Registry {
   const found = new Map<string, { component: Component; parent: string }[]>();
   for (const row of rows) {
     const paths = row.source_paths;
+    const origin = (text(row.origin).split('#')[0] ?? '').trim();
+    const stem = /^systemd:(.+)\.(?:service|timer)$/.exec(origin)?.[1];
+    const unit = stem && `${stem}.service`;
     const component = {
+      ...(unit && { unit }),
       id: text(row.component_id),
       repo: text(row.owning_repo),
       sourcePaths: Array.isArray(paths) ? paths.map(text).filter((path) => path.trim()) : [],
@@ -100,7 +105,7 @@ export function indexRegistry(rows: readonly Json[]): Registry {
       retired: row.lifecycle === 'retired' || row.lifecycle === 'disabled',
     };
     const entry = { component, parent: text(row.parent_component) };
-    for (const key of originKeys(row)) found.set(key, [...(found.get(key) ?? []), entry]);
+    for (const key of originKeys(row, origin, unit)) found.set(key, [...(found.get(key) ?? []), entry]);
   }
   // A row in service hides a retired one of the same name, and a check that runs inside its parent's process is
   // part of the parent.
@@ -141,12 +146,10 @@ function readException(entry: unknown): Exception {
 const names = (row: Json): string[] =>
   [row.component_id, ...(Array.isArray(row.alias_ids) ? row.alias_ids : [])].map(String);
 
-function originKeys(row: Json): Set<string> {
-  const origin = (text(row.origin).split('#')[0] ?? '').trim();
+function originKeys(row: Json, origin: string, unit: string | undefined): Set<string> {
   const keys = new Set(names(row).map((name) => `component_id=${name}`));
-  const unit = /^systemd:(.+)\.(?:service|timer)$/.exec(origin)?.[1];
   const agent = /\/Library\/LaunchAgents\/([^/]+)\.plist$/.exec(origin)?.[1];
-  if (unit) keys.add(`systemd_unit=${unit}.service`);
+  if (unit) keys.add(`systemd_unit=${unit}`);
   else if (agent) keys.add(`launchd_label=${agent}`);
   else if (origin.startsWith('aws:lambda:')) keys.add(`lambda_function_name=${origin.slice('aws:lambda:'.length)}`);
   else if (origin.includes('/.github/workflows/')) keys.add(`github_workflow_ref=${origin}`);
