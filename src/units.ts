@@ -9,6 +9,7 @@ interface Entry {
   run: string;
   message: string;
   failed: boolean;
+  fromUnit: boolean;
 }
 
 export type Units = (unit: string) => string[] | undefined;
@@ -40,6 +41,7 @@ export function readUnits(path: string): Units {
       unit,
       run: text(body.INVOCATION_ID ?? body._SYSTEMD_INVOCATION_ID),
       message: body.MESSAGE,
+      fromUnit: !('UNIT' in body),
       failed: FAILURES.includes(text(body.MESSAGE_ID)),
     });
   }
@@ -48,15 +50,11 @@ export function readUnits(path: string): Units {
     const failure = entries.findLast(
       ({ failed, unit }) => failed && (unit === name || unit.replace(/@.+\.service$/, '@.service') === name),
     );
-    if (!failure) return undefined;
-    // A template picks one instance. Even lines without a run have to be that instance's.
-    const lines = entries
-      .filter(
-        ({ at, unit, run, message }) =>
-          message && unit === failure.unit && at <= failure.at && (!run || !failure.run || run === failure.run),
-      )
-      .slice(-50)
-      .map(({ message }) => message);
-    return lines.length ? lines : undefined;
+    if (!failure?.run) return undefined;
+    const lines = entries.filter(
+      ({ at, unit, run, message }) => message && unit === failure.unit && at <= failure.at && run === failure.run,
+    );
+    if (!lines.some(({ fromUnit }) => fromUnit)) return undefined;
+    return lines.slice(-50).map(({ message }) => message);
   };
 }

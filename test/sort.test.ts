@@ -206,6 +206,7 @@ test('the issue quotes only the failed invocation of the service behind the time
   const events = [
     { ...service, MESSAGE: 'old run', _SYSTEMD_INVOCATION_ID: 'run1' },
     { ...service, MESSAGE: 'other unit', _SYSTEMD_UNIT: 'bad.service' },
+    { _SYSTEMD_UNIT: 'good.service', MESSAGE: 'unknown run' },
     { ...service, MESSAGE: 'gear stuck' },
     { UNIT: 'good.service', INVOCATION_ID: 'run2', MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'stopped' },
     { ...service, MESSAGE: 'too late' },
