@@ -126,13 +126,14 @@ export async function fileIssues(
 
   // The most severe first, so that the cap never holds those back.
   const rank = (group: readonly Firing[]) => Math.max(...group.map((f) => SEVERITIES.indexOf(f.severity)));
-  const groups = Map.groupBy(firings.filter(isLive), issueKey);
+  const groups = Map.groupBy(firings.filter(isLive), keyOf);
   for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
-    const [first] = group;
+    // One alert that no fix can be drafted for makes the whole fault a person's.
+    const first = group.find((f) => f.outcome !== 'fix') ?? group[0];
     if (!first) continue;
     const { component, condition } = first;
     const who = first.outcome === 'fix' ? {} : { person: true };
-    const issue = known.get(issueKey(first));
+    const issue = known.get(keyOf({ component, condition, ...who }));
     // An older result of a second check must not move the time back: the issue would look quiet too early.
     const seen = issue?.open ? Date.parse(issue.state.last) : 0;
     const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
@@ -185,16 +186,11 @@ export async function fileIssues(
     });
   }
 
-  // A wait leaves both kinds of issue as they are.
-  const present = new Set(
-    firings.flatMap((f) =>
-      f.outcome === 'waiting' ? [issueKey(f), issueKey({ ...f, outcome: 'fix' })] : [issueKey(f)],
-    ),
-  );
+  const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
-  for (const [key, { number, open, state, body }] of known) {
-    if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
+  for (const { number, open, state, body } of known.values()) {
+    if (!open || present.has(keyOf({ ...state, person: false })) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
@@ -237,8 +233,6 @@ type IssueKey = Pick<State, 'component' | 'condition' | 'person'>;
 
 export const keyOf = ({ component, condition, person }: IssueKey) =>
   JSON.stringify([component, condition, ...(person ? ['person'] : [])]);
-
-const issueKey = (f: Firing) => keyOf({ ...f, person: f.outcome !== 'fix' });
 
 /** Open now, or cleared but only after it had come back once: that one will come back again. */
 const isLive = (f: Firing) =>

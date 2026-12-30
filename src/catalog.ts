@@ -155,7 +155,7 @@ export function faultRows(observed: readonly Observed[], links: ReadonlyMap<stri
       const firings = [...episode.firings];
       const treatment = PRECEDENCE.find((o) => firings.some((f) => f.outcome === o)) ?? 'person';
       const waits = firings.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
-      const issue = links.get(keyOf({ ...first, person: treatment !== 'fix' }));
+      const issue = links.get(keyOf({ ...first, person: true })) ?? links.get(keyOf(first));
       const workLink = treatment === 'waiting' ? undefined : (episode.link ?? issue);
       rows.push({
         component: first.component,

@@ -14,7 +14,7 @@ One row per module. A new module adds its row.
 | `src/crucible.ts`  | Turning each Crucible alert record seen in the window into an alert record                      |
 | `src/catalog.ts`   | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `src/sort.ts`      | The rules that give each alert one outcome, and what the report gets                            |
-| `src/issues.ts`    | One GitHub issue for each component and condition whose fix can be drafted                      |
+| `src/issues.ts`    | One GitHub issue for each open fault that isn't waiting, for the drafter or for a person        |
 
 ## What it leaves to others
 

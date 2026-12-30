@@ -20,7 +20,7 @@ One JSON object a line: what this run saw of one episode of a fault. An episode 
 | `last_seen_at` | time                                                                   | no   | always  | Its last record in the window                                                                      |
 | `state`        | one of `open`, `closed`                                                | no   | always  | Whether its last open alert was cleared in the window                                              |
 | `treatment`    | one of `incident`, `fix-alert`, `waiting`, `fix`, `person`, `unrouted` | no   | always  | The sorter's outcome. When the fault's alerts went to several places, the first in this order wins |
-| `work_link`    | text                                                                   | yes  | always  | The open issue of a `fix`, or the page of an `incident`                                            |
+| `work_link`    | text                                                                   | yes  | always  | The open issue of the fault, or the page of an incident record; none for `waiting`                 |
 | `wait_until`   | date                                                                   | yes  | always  | The latest date that a `waiting` fault waits until                                                 |
 | `closed_at`    | time                                                                   | yes  | always  | When it closed in the window                                                                       |
 | `close_reason` | one of `cleared`                                                       | yes  | always  | Why it closed in the window                                                                        |
