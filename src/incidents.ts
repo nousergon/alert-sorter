@@ -39,7 +39,11 @@ export function readIncidents(
   }
   const rows = isObject(list) && Array.isArray(list.rows) ? list.rows : undefined;
   const at = isObject(list) ? Date.parse(text(list.generated_utc)) : Number.NaN;
-  if (!rows || Number.isNaN(at) || !rows.every((row) => isObject(row) && text(row.id)))
+  if (
+    !rows ||
+    Number.isNaN(at) ||
+    !rows.every((row) => isObject(row) && text(row.id) && (row.state === 'closed' || text(row.url)))
+  )
     return { alerts: [fault(path, now, 'unreadable incident records', 'is no readable incident record list')] };
   if (now - at > maxAge)
     return {
