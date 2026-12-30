@@ -13,8 +13,10 @@ export function topicMessage(value: Json, readElsewhere: readonly RegExp[]): Ale
   const body = text(value.Message);
   if (!topic || !id || !body || Number.isNaN(at)) return undefined;
   const subject = text(value.Subject);
-  const pipeline = /:execution:([^:\s]+):/.exec(body)?.[1];
-  const name = plain(pipeline ? (body.split(/\. |\n/, 1)[0] ?? '') : subject || kind(body)) || 'message';
+  const parts = fields(body);
+  const [, pipeline, run] = /:execution:([^:\s]+):([\w.-]*\w)/.exec(body) ?? [];
+  const first = (text(parts.message) || body).split(/\. |\n/, 1)[0]?.slice(0, 300) ?? '';
+  const name = (pipeline && plain(first)) || plain(subject || text(parts.kind)) || 'message';
   const severity = readElsewhere.some((pattern) => pattern.test(subject)) ? 'info' : 'error';
   return {
     at,
@@ -24,7 +26,9 @@ export function topicMessage(value: Json, readElsewhere: readonly RegExp[]): Ale
       identity_key: name,
       severity,
       severity_raw: severity,
-      body,
+      // Not the whole message: a pipeline's can hold its input or an error's raw text. The run and the log have the rest.
+      body: [subject, first].filter(Boolean).join(': '),
+      ...(run && { run_id: run }),
     },
     seen: { source: 'mail topic', id },
   };
@@ -33,16 +37,15 @@ export function topicMessage(value: Json, readElsewhere: readonly RegExp[]): Ale
 /** Without the words that hold a date or an id, which would make each message another fault. */
 const plain = (name: string) =>
   name
-    .replace(/\S*(?:\d{4}|[0-9a-f]{8})\S*/gi, '')
+    .replace(/[^\s"',{}]*(?:\d{4}|[0-9a-f]{8})[^\s"',{}]*/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-/** What a message without a subject says it is, when it is an object with a `kind`. */
-function kind(body: string): string {
+function fields(body: string): Json {
   try {
     const value: unknown = JSON.parse(body);
-    return isObject(value) ? text(value.kind) : '';
+    return isObject(value) ? value : {};
   } catch {
-    return ''; // plain text
+    return {}; // plain text
   }
 }

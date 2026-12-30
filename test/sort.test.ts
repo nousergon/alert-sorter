@@ -73,6 +73,8 @@ test('an alert that only goes to a mail topic is a fault of its pipeline or topi
     [
       sent('1', `Step prices failed. ${run}`, 'Load FAILED'),
       sent('2', `Step rates failed. ${run}`, 'Load FAILED'),
+      sent('7', '{"step":"rows","run":"arn:aws:states:region:123456789012:execution:load:0a1b"}', 'Load FAILED'),
+      sent('8', '{"step":"dates","run":"arn:aws:states:region:123456789012:execution:load:0a1b"}', 'Load FAILED'),
       sent('3', 'Budget Name: month', 'Budget passed on 2026-01-01T09 abcdefab-cdef-4abc-abcd-abcdefabcdef'),
       sent('4', '{"kind":"Root sign-in","message":"the root user signed in"}'),
       sent('5', '{"AlarmName":"disk"}', 'ALARM: disk'),
@@ -84,6 +86,7 @@ test('an alert that only goes to a mail topic is a fault of its pipeline or topi
   const day = Date.parse('2026-01-01T00:00:00Z');
   const { records, unreadable } = readWindow(folder, day, day + 24 * HOUR - 1, [/^ALARM: /]);
   rmSync(folder, { recursive: true });
+  assert.deepEqual([records[0]?.detail.run_id, records[0]?.detail.body], ['0a1b', 'Load FAILED: Step prices failed']);
   assert.equal(unreadable, 1); // the message without a text
   const wait = { name: 'Step prices failed', wait_until: '2026-01-20', reason: 'the source is gone' };
   const registry = indexRegistry([row('load', { alerts: [wait] })]);
@@ -93,6 +96,8 @@ test('an alert that only goes to a mail topic is a fault of its pipeline or topi
     [
       ['load', 'Step prices failed', 'waiting'],
       ['load', 'Step rates failed', 'fix'],
+      ['load', '{"step":"rows","run":""}', 'fix'],
+      ['load', '{"step":"dates","run":""}', 'fix'],
       ['sns_topic=alerts', 'Budget passed on', 'fix-alert'],
       ['sns_topic=alerts', 'Root sign-in', 'fix-alert'],
     ],
