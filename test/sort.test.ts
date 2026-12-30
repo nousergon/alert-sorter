@@ -74,13 +74,15 @@ test('a mail topic message is a fault of its pipeline or topic, and never a seco
       message('1', `Step prices failed. Execution: ${run}. Error: {"Error":"x"}`, 'Load FAILED'),
       message('2', 'Budget Name: month\nAmount: 5', 'The budget passed its line 2026-01-01T09'),
       message('3', '{"kind":"Root sign-in","message":"the root user signed in"}'),
-      message('4', '{"AlarmName":"disk","NewStateValue":"ALARM"}', 'ALARM: disk'),
-      message('5', '[ERROR] job: job failed', 'Alert [ERROR]'),
+      message('4', '{"AlarmName":"disk","NewStateValue":"ALARM","NewStateReason":"full"}', 'ALARM: disk'),
+      message('7', '[ERROR] job: job failed again', 'Alert [ERROR]'),
+      message('5', '[ERROR] job: job failed\nImpact: none', 'Alert [ERROR]'),
+      message('6', '[ERROR] backup job: job failed', 'Alert [ERROR]'),
       {
         time: '2026-01-01T10:00:01Z',
-        detail: { ...fired(0, 'job').detail, channels: { sns: true } },
+        detail: { ...fired(0, 'job').detail, source: 'job', channels: { sns: true } },
       },
-      message('6', 'cut off').Message,
+      'cut off',
     ]
       .map((line) => JSON.stringify(line))
       .join('\n'),
@@ -103,10 +105,13 @@ test('a mail topic message is a fault of its pipeline or topic, and never a seco
       ['nightly-load', 'Load FAILED', 'waiting'],
       ['sns_topic=alerts', 'The budget passed its line', 'fix-alert'],
       ['sns_topic=alerts', 'Root sign-in', 'fix-alert'],
+      ['cloudwatch_alarm=disk', 'disk', 'fix-alert'], // the same item as the alarm read from the cloud
+      ['sns_topic=alerts', 'Alert [ERROR]', 'fix-alert'],
+      ['sns_topic=alerts', 'Alert [ERROR]', 'fix-alert'],
       ['job', 'job_failed', 'fix'],
     ],
   );
-  assert.equal(informational, 2);
+  assert.equal(informational, 1); // only message 5 is the logged alert's own
 });
 
 test('an alert is never drafted unless its row says where the code is and how to check it, and a send decision never stops a repair', () => {

@@ -74,7 +74,7 @@ function delivered(actions: readonly Json[], name: string, at: number): boolean 
   return own.every((item) => text(item.HistorySummary).startsWith('Successfully executed action'));
 }
 
-function alarmRecord(
+export function alarmRecord(
   name: string,
   value: string,
   reason: string,
