@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { topicMessage } from './topics.ts';
 
 export type Json = Record<string, unknown>;
 
@@ -36,13 +37,16 @@ export class RunError extends Error {}
  * After text that is no record, reading resumes at the next whole record, so a damaged one never takes
  * its neighbours with it. `damaged` says whether there was such text.
  */
-export function readRecords(source: string): { records: AlertRecord[]; damaged: boolean } {
+export function readRecords(
+  source: string,
+  readElsewhere: readonly RegExp[] = [],
+): { records: AlertRecord[]; damaged: boolean } {
   const records: AlertRecord[] = [];
   let damaged = false;
   let done = 0;
   for (let at = source.indexOf('{'); at >= 0; at = source.indexOf('{', at)) {
     const end = objectEnd(source, at);
-    const record = end < 0 ? undefined : parseRecord(source.slice(at, end));
+    const record = end < 0 ? undefined : parseRecord(source.slice(at, end), readElsewhere);
     if (record) {
       records.push(record);
       damaged ||= source.slice(done, at).trim() !== '';
@@ -73,7 +77,7 @@ function objectEnd(source: string, start: number): number {
  * Read the records of the window from a log kept in `dt=YYYY-MM-DD` folders.
  * Text that can't be read may be a lost alert, so it becomes an alert that names its file.
  */
-export function readWindow(folder: string, from: number, to: number) {
+export function readWindow(folder: string, from: number, to: number, readElsewhere: readonly RegExp[] = []) {
   const records: AlertRecord[] = [];
   let unreadable = 0;
   const day = 24 * 3600_000;
@@ -81,7 +85,7 @@ export function readWindow(folder: string, from: number, to: number) {
     const partition = join(folder, `dt=${new Date(d).toISOString().slice(0, 10)}`);
     if (!existsSync(partition)) continue;
     for (const name of readdirSync(partition).sort()) {
-      const file = readRecords(readFileSync(join(partition, name), 'utf8'));
+      const file = readRecords(readFileSync(join(partition, name), 'utf8'), readElsewhere);
       records.push(...file.records.filter(({ at }) => at >= from && at <= to));
       if (file.damaged) {
         unreadable++;
@@ -102,10 +106,12 @@ export const lostRecord = (file: string): Json => ({
   body: `${file} holds text that is no readable record`,
 });
 
-function parseRecord(source: string): AlertRecord | undefined {
+function parseRecord(source: string, readElsewhere: readonly RegExp[]): AlertRecord | undefined {
   try {
     const value: unknown = JSON.parse(source);
-    if (!isObject(value) || !isObject(value.detail)) return undefined;
+    if (!isObject(value)) return undefined;
+    if (value.Type === 'Notification') return topicMessage(value, readElsewhere);
+    if (!isObject(value.detail)) return undefined;
     const at = Date.parse(text(value.time));
     // The bus gives each event an id. A record without one is still stored once: its own text is its id.
     const seen = { source: 'alert log', id: text(value.id) || digest(source) };

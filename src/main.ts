@@ -26,6 +26,8 @@ interface Config {
   rows?: Record<string, RowAddition>;
   /** For each unit that watches others: the pattern whose first group is the failed unit's name in `identity_key`. */
   watchers?: Record<string, string>;
+  /** Patterns for the subjects of topic messages that also come in another way: the log's own records, the alarms. */
+  read_elsewhere?: string[];
   /** Left out: only the log is read. */
   checks?: string;
   /** The incident record list. Left out: not read. */
@@ -42,7 +44,7 @@ interface Config {
   issues?: IssueConfig;
 }
 
-type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'additions';
+type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'pattern list' | 'additions';
 const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   log: 'string',
   registry: 'string',
@@ -53,6 +55,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   served_repos: 'list',
   rows: 'additions',
   watchers: 'patterns',
+  read_elsewhere: 'pattern list',
   checks: 'string',
   incidents: 'string',
   alarms: 'string',
@@ -71,6 +74,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
 const OPTIONAL = [
   'rows',
   'watchers',
+  'read_elsewhere',
   'checks',
   'incidents',
   'alarms',
@@ -127,6 +131,7 @@ function fits(field: unknown, kind: Kind): boolean {
               added.alias_ids.every((name) => typeof name === 'string' && name !== ''))),
       )
     );
+  if (kind === 'pattern list') return Array.isArray(field) && field.every(isPattern);
   if (kind === 'patterns') return isObject(field) && Object.values(field).every(isPattern);
   if (kind === 'number') return typeof field === 'number' && field > 0;
   return typeof field === kind && field !== '';
@@ -135,7 +140,12 @@ function fits(field: unknown, kind: Kind): boolean {
 export async function run(config: Config, now: number): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
-  const { records, unreadable } = readWindow(config.log, now - quiet, now);
+  const { records, unreadable } = readWindow(
+    config.log,
+    now - quiet,
+    now,
+    (config.read_elsewhere ?? []).map((pattern) => new RegExp(pattern)),
+  );
   const probes = records.filter(({ detail }) => detail.origin === config.probe_origin).map(({ at }) => at);
   if (probes.length === 0) throw new RunError('the alert log holds no test alert');
   const times = [now - quiet, ...probes, now];

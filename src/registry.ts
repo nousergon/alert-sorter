@@ -44,6 +44,7 @@ const RUNTIME_FIELDS = [
   'systemd_unit',
   'component_id',
   'cloudwatch_alarm',
+  'sns_topic',
 ];
 
 /** Fields added to a row whose own file can't be changed (its repository is frozen until it is archived). */

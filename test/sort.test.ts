@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
-import { type Json, readRecords } from '../src/log.ts';
+import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts, summarize } from '../src/sort.ts';
@@ -54,6 +54,50 @@ test('a damaged record never hides itself or the whole records around it', () =>
     assert.deepEqual(read(`${one}${two.slice(0, cut)}`), [true, 1], `cut at the end, ${cut}`);
   }
   assert.deepEqual(read(`{"detail":{}}${two}`), [true, 2]);
+});
+
+test('an alert that only goes to a mail topic is a fault of its pipeline or topic, and one read elsewhere is no second fault', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'topics-'));
+  const sent = (id: string, Message: string | undefined, Subject?: string) => ({
+    Type: 'Notification',
+    MessageId: id,
+    TopicArn: 'arn:aws:sns:region:account:alerts',
+    ...(Subject && { Subject }),
+    Message,
+    Timestamp: '2026-01-01T10:00:00.000Z',
+  });
+  const run = 'Execution: arn:aws:states:region:account:execution:load:0a1b. Error: {}';
+  mkdirSync(join(folder, 'dt=2026-01-01'));
+  writeFileSync(
+    join(folder, 'dt=2026-01-01', 'one'),
+    [
+      sent('1', `Step prices failed. ${run}`, 'Load FAILED'),
+      sent('2', `Step rates failed. ${run}`, 'Load FAILED'),
+      sent('3', 'Budget Name: month', 'Budget passed on 2026-01-01T09 abcdefab-cdef-4abc-abcd-abcdefabcdef'),
+      sent('4', '{"kind":"Root sign-in","message":"the root user signed in"}'),
+      sent('5', '{"AlarmName":"disk"}', 'ALARM: disk'),
+      sent('6', undefined, 'Load FAILED'),
+    ]
+      .map((line) => JSON.stringify(line))
+      .join('\n'),
+  );
+  const day = Date.parse('2026-01-01T00:00:00Z');
+  const { records, unreadable } = readWindow(folder, day, day + 24 * HOUR - 1, [/^ALARM: /]);
+  rmSync(folder, { recursive: true });
+  assert.equal(unreadable, 1); // the message without a text
+  const wait = { name: 'Step prices failed', wait_until: '2026-01-20', reason: 'the source is gone' };
+  const registry = indexRegistry([row('load', { alerts: [wait] })]);
+  const { firings, informational } = sortAlerts(records, registry, { ...rules, now: day });
+  assert.deepEqual(
+    firings.filter((f) => f.condition !== 'unreadable record').map((f) => [f.component, f.condition, f.outcome]),
+    [
+      ['load', 'Step prices failed', 'waiting'],
+      ['load', 'Step rates failed', 'fix'],
+      ['sns_topic=alerts', 'Budget passed on', 'fix-alert'],
+      ['sns_topic=alerts', 'Root sign-in', 'fix-alert'],
+    ],
+  );
+  assert.equal(informational, 1);
 });
 
 test('an alert is never drafted unless its row says where the code is and how to check it, and a send decision never stops a repair', () => {
