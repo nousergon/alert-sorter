@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { markCopies, topicMessage } from './topics.ts';
 
 export type Json = Record<string, unknown>;
 
@@ -74,23 +75,22 @@ function objectEnd(source: string, start: number): number {
  * Text that can't be read may be a lost alert, so it becomes an alert that names its file.
  */
 export function readWindow(folder: string, from: number, to: number) {
-  const records: AlertRecord[] = [];
-  let unreadable = 0;
+  const read: AlertRecord[] = [];
+  const lost: AlertRecord[] = [];
   const day = 24 * 3600_000;
   for (let d = Math.floor(from / day) * day; d <= to; d += day) {
     const partition = join(folder, `dt=${new Date(d).toISOString().slice(0, 10)}`);
     if (!existsSync(partition)) continue;
     for (const name of readdirSync(partition).sort()) {
       const file = readRecords(readFileSync(join(partition, name), 'utf8'));
-      records.push(...file.records.filter(({ at }) => at >= from && at <= to));
-      if (file.damaged) {
-        unreadable++;
-        records.push({ at: Math.min(d + day - 1, to), detail: lostRecord(`${basename(partition)}/${name}`) });
-      }
+      read.push(...file.records);
+      if (file.damaged)
+        lost.push({ at: Math.min(d + day - 1, to), detail: lostRecord(`${basename(partition)}/${name}`) });
     }
   }
+  const records = [...markCopies(read).filter(({ at }) => at >= from && at <= to), ...lost];
   records.sort((a, b) => a.at - b.at);
-  return { records, unreadable };
+  return { records, unreadable: lost.length };
 }
 
 /** Text that can't be read may be a lost alert. */
@@ -105,7 +105,9 @@ export const lostRecord = (file: string): Json => ({
 function parseRecord(source: string): AlertRecord | undefined {
   try {
     const value: unknown = JSON.parse(source);
-    if (!isObject(value) || !isObject(value.detail)) return undefined;
+    if (!isObject(value)) return undefined;
+    if (value.Type === 'Notification') return topicMessage(value);
+    if (!isObject(value.detail)) return undefined;
     const at = Date.parse(text(value.time));
     // The bus gives each event an id. A record without one is still stored once: its own text is its id.
     const seen = { source: 'alert log', id: text(value.id) || digest(source) };
