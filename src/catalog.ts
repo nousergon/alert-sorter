@@ -1,5 +1,6 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { keyOf } from './issues.ts';
 import { type AlertRecord, isObject, type Json, text } from './log.ts';
 import type { Firing, Observed, Outcome } from './sort.ts';
 
@@ -109,15 +110,14 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
 /**
  * One row per episode of each component and condition in the window. An episode opens with a record while none of the
  * fault's alerts is open, and closes when its last open alert is cleared, so an alarm that clears and fires again is
- * two. A fault goes to the incident's own page, to an issue, or into a wait with a date. `links` holds the open issue of
- * each fault that has one.
+ * two. A fault goes to the incident's own page, to an issue, or into a wait with a date. `links` holds each open issue.
  */
 export function faultRows(observed: readonly Observed[], links: ReadonlyMap<string, string>): FaultRow[] {
   const rows: FaultRow[] = [];
-  for (const [key, records] of Map.groupBy(
+  for (const records of Map.groupBy(
     observed.filter((o) => o.firing),
     (o) => faultKey(o.firing as Firing),
-  )) {
+  ).values()) {
     const episodes: {
       opened: number;
       last: number;
@@ -155,7 +155,8 @@ export function faultRows(observed: readonly Observed[], links: ReadonlyMap<stri
       const firings = [...episode.firings];
       const treatment = PRECEDENCE.find((o) => firings.some((f) => f.outcome === o)) ?? 'person';
       const waits = firings.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
-      const workLink = treatment === 'waiting' ? undefined : (episode.link ?? links.get(key));
+      const issue = links.get(keyOf({ ...first, person: treatment !== 'fix' }));
+      const workLink = treatment === 'waiting' ? undefined : (episode.link ?? issue);
       rows.push({
         component: first.component,
         condition: first.condition,

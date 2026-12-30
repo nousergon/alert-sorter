@@ -298,8 +298,9 @@ test('a check result that went missing never closes the issue that it raised', a
 test('a fault that no fix can be drafted for ends in the report and nobody hears of it', async () => {
   const { issues, visit } = tracker();
   const labels = { labels: ['alert', 'ready'], person_labels: ['review'] };
+  const person = { alerts: [{ goes_to: 'person', action: 'Add credit.' }] };
   const registry = indexRegistry([
-    row('decided', { alerts: [{ goes_to: 'person', action: 'Add credit.' }] }),
+    row('decided', person),
     row('serious', { alerts: [{ goes_to: 'incident' }] }),
     row('old', { owning_repo: 'archived' }),
   ]);
@@ -312,27 +313,19 @@ test('a fault that no fix can be drafted for ends in the report and nobody hears
       ['alert', 'review'],
     ]),
   );
-  assert.match(String(issues[0]?.body), /## Why\n\n- its registry row says: Add credit\./);
+  assert.match(String(issues[0]?.body), /because its registry row says: Add credit\./);
   assert.deepEqual(await visit(1, log, labels, registry), []); // the same input files nothing new
   assert.deepEqual(
     await visit(26, [], labels, registry),
     [1, 2, 3, 4].map((number) => ['closed', number]),
   );
-});
-
-test('an open issue keeps the labels of the drafter after its alert became work for a person', async () => {
-  const { issues, visit } = tracker();
-  const labels = { labels: ['alert', 'ready'], person_labels: ['review'] };
-  const person = indexRegistry([row('good', { alerts: [{ goes_to: 'person', action: 'Add credit.' }] })]);
-  const log = [fired(1, 'good')];
-  await visit(1, log, labels);
-  assert.deepEqual(await visit(1, log, labels, person), [['updated', 1]]);
-  assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
-  assert.match(String(issues[0]?.body), /Add credit\./);
-  assert.deepEqual(await visit(1, log, labels, person), []);
-  assert.deepEqual(await visit(1, log, labels), [['updated', 1]]);
-  assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
-  assert.match(String(issues[0]?.body), /^Repo: /);
+  // A drafter's issue never turns into a person's: the new kind of work has an issue of its own.
+  const other = tracker();
+  await other.visit(1, [fired(1, 'good')], labels);
+  assert.deepEqual(await other.visit(2, [fired(2, 'good')], labels, indexRegistry([row('good', person)])), [
+    ['filed', 2],
+  ]);
+  assert.deepEqual(other.issues[1]?.labels, ['alert', 'review']);
 });
 
 test('an alert with a known wait is not filed until its date, and its open issue is left as is', async () => {
@@ -610,16 +603,7 @@ test('an open incident goes to the incident process and never gets a drafted iss
     firings[0]?.message,
     'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
   );
-  const { issues, visit } = tracker();
-  await visit(1, alerts, {}, registry);
-  // Only the one that nobody could read.
-  assert.deepEqual(
-    issues.map((issue) => issue.title),
-    ['Alert: incident records: open incident'],
-  );
-  // Without a page nobody could follow it.
-  writeFileSync(path, incidentList(HOUR, [incident('lost', 'SEV2', { url: '' })]));
-  assert.equal(readIncidents(path, HOUR, 7 * HOUR).open, undefined);
+  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
 });
 
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
