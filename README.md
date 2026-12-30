@@ -1,6 +1,6 @@
 # alert-sorter
 
-Puts every alert in one of five places by fixed rules, with no model. It only reports, unless `issues` is set: then each `fix` also gets a GitHub issue that a drafter can work from.
+Puts every alert in one of five places by fixed rules, with no model. It only reports, unless `issues` is set: then each open fault that is not waiting also gets a GitHub issue, for a drafter or for a person.
 
 | Outcome     | When                                                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -64,7 +64,7 @@ alerts:
 - Until then an alert that the entry matches (by the same names as the others: the class, then the source, then the entry without a name) is `waiting`. It is never filed, and an issue it already has is neither updated nor closed by it: the issue is left as is, and closes as usual only once the alert has been quiet for `quiet_hours`.
 - A wait entry only waits: it has no `goes_to` or `action`, and any given are not used. After its date the alert is placed as if the entry were not there, so it can become a `fix` and be filed. Where no fix can be drafted (a repository that is not served), it goes to a `person` instead of `unrouted`, and the run's line lists it in `ended_waits` as `component/condition`. The caller should fail on a non-empty list, so the end of a wait is never silent.
 - `rows` in the configuration adds, by `component_id`, `alerts` entries and `alias_ids` names to rows whose own file can't be changed, such as those of a repository that is frozen until it is archived. Entries follow the row's own; names let a sender that spells the component otherwise (an alarm, a check id) find its row. The run's line lists the ones that match no row in `unused_config_rows`; delete them with the repository.
-- The run's line also lists `unreached`: entries, as `component/name`, whose alert reaches nobody. Only a `fix` is filed; a `silent` alert is shown nowhere; a `stored` one is shown only on the console's fault list, which is enough for a person's alert but not for an incident. So the list holds every handled entry that is `silent`, and every `incident` entry that is `stored`. Send it, or let it be filed as a fix. The caller should fail on a non-empty list.
+- The run's line also lists `unreached`: entries, as `component/name`, whose alert reaches nobody. An issue is no page: a `silent` alert is shown nowhere; a `stored` one is shown only on the console's fault list, which is enough for a person's alert but not for an incident. So the list holds every handled entry that is `silent`, and every `incident` entry that is `stored`. Send it, or let it be filed as a fix. The caller should fail on a non-empty list.
 - `person` and `incident` are classifications: the sorter itself notifies nobody. Whether a person hears of the alert is the send gate's `send`, read by the sender.
 - A wait that ends more than 30 days after the run's time, has no `reason`, or has no real date is refused, so that a wait can't become a mute: the alert is a `person`, and its reason says the wait was refused and why.
 
@@ -85,7 +85,9 @@ The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to rea
 
 With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
 
-One component and condition has one issue:
+Every open fault ends with an issue, unless it waits or is an incident record, which has its own. One component and condition has one issue. What a registry change would settle at once has one issue for all of it: one for each sender whose alerts are `fix-alert`, and one for each repository whose alerts are `unrouted`, which lists the components.
+
+Only a `fix` whose files, check and log are known goes to the drafter, with all `labels`. Every other issue says why a person has to look and gets the first of `labels` and the `person_labels`. What the issue goes through:
 
 | Step        | When                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -95,11 +97,10 @@ One component and condition has one issue:
 | `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
 | `reopened`  | It fired again after its issue was closed                                                                                    |
 | `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                               |
-| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which                 |
 | `capped`    | This run already filed `max_new` issues; the most severe go first                                                            |
 | `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again                      |
 
-- `person_labels` is an optional list of labels for a person, empty by default. A new issue with a missing log gets only the first of `labels` and the labels in `person_labels`. Keep labels that start a program out of both the first position and `person_labels`.
+- `person_labels` is an optional list of labels for a person, empty by default. An issue for a person gets only the first of `labels` and these. It is for a person when the fault is no `fix`, its log is missing, or its `source_paths` name no file or more than `max_files`: the issue says which. Keep labels that start a program out of both the first position and `person_labels`.
 - Otherwise all `labels` go on each new issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.
 - `dry_run` decides all of this and writes nothing to GitHub. The report's `steps` then hold what it would file.
 
@@ -115,7 +116,7 @@ Three more sources, each optional, and the catalog that a run can write:
 - `crucible`: a folder of Crucible alert records, one JSON file per incident, at `<trading day>/<incident>.json`; other files, such as send markers, are skipped. A record last observed in the window is the alert `crucible <condition>` of its failed job, or of `crucible alerts` when the page names several. A deliberate exercise (`synthetic`) is information. A folder without a record fails the run.
 - `catalog`: a folder that gets the run's catalog files, `faults.ndjson`, `events.ndjson` and `run.json`, for the loader (`nousergon_lib.alerts_catalog` in nousergon-lib, which owns the tables and how a run is loaded). Their fields, the upload layout and the compatibility rule are the contract in [docs/catalog-format.md](docs/catalog-format.md), which a test holds the writer to.
 
-The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person`, `unrouted` or `fix-alert`, which have no destination yet. It also counts `unrouted` and `unmatched` senders. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
+The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for it and no page of an incident is known: the run reached `max_new`, GitHub refused the issue, or a person closed it as not planned. It also counts `unrouted` and `unmatched` senders. A dry run opens no issue, so its new faults count too. A failed catalog write fails the run.
 
 ## Work on it
 

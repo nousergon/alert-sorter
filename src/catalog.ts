@@ -109,8 +109,8 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
 /**
  * One row per episode of each component and condition in the window. An episode opens with a record while none of the
  * fault's alerts is open, and closes when its last open alert is cleared, so an alarm that clears and fires again is
- * two. A fault goes where its treatment says: an issue, the incident's own page, or a wait with a date; `person` and
- * `fix-alert` have no destination yet. `links` holds the open issue of each fault that has one.
+ * two. A fault goes to the incident's own page, to an issue, or into a wait with a date. `links` holds the open issue of
+ * each fault that has one.
  */
 export function faultRows(observed: readonly Observed[], links: ReadonlyMap<string, string>): FaultRow[] {
   const rows: FaultRow[] = [];
@@ -155,7 +155,7 @@ export function faultRows(observed: readonly Observed[], links: ReadonlyMap<stri
       const firings = [...episode.firings];
       const treatment = PRECEDENCE.find((o) => firings.some((f) => f.outcome === o)) ?? 'person';
       const waits = firings.flatMap((f) => (f.outcome === 'waiting' && f.waitUntil ? [f.waitUntil] : []));
-      const workLink = treatment === 'fix' ? links.get(key) : treatment === 'incident' ? episode.link : undefined;
+      const workLink = treatment === 'waiting' ? undefined : (episode.link ?? links.get(key));
       rows.push({
         component: first.component,
         condition: first.condition,
@@ -201,7 +201,7 @@ export function clearRows(observed: readonly Observed[]): ClearRow[] {
   return [...rows.values()];
 }
 
-/** Open faults whose treatment has no live destination: no issue, no incident page, and no wait. */
+/** Open faults without an issue, an incident page or a wait. */
 export const undelivered = (faults: readonly FaultRow[]): number =>
   faults.filter((f) => f.state === 'open' && f.treatment !== 'waiting' && !f.work_link).length;
 

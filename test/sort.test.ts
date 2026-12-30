@@ -272,8 +272,14 @@ test('an issue stays open while an alert that nobody could place may be its own'
   const { visit } = tracker();
   const log = [fired(1 * HOUR, 'good'), fired(20 * HOUR, 'stranger')];
   await visit(2, log);
-  assert.deepEqual(await visit(26, log), [['held', 1]]);
-  assert.deepEqual(await visit(45, log), [['closed', 1]]);
+  assert.deepEqual(await visit(26, log), [
+    ['filed', 2],
+    ['held', 1],
+  ]);
+  assert.deepEqual(await visit(45, log), [
+    ['closed', 1],
+    ['closed', 2],
+  ]);
 });
 
 test('a check result that went missing never closes the issue that it raised', async () => {
@@ -287,6 +293,37 @@ test('a check result that went missing never closes the issue that it raised', a
   assert.deepEqual(await settle(30, 'other'), [['held', 1]]);
   assert.deepEqual(await settle(31, 'disk'), [['held', 1]]);
   assert.deepEqual(await settle(32, 'disk', 'memory'), [['closed', 1]]);
+});
+
+test('a fault that no fix can be drafted for ends in the report and nobody hears of it', async () => {
+  const { issues, visit } = tracker();
+  const labels = { labels: ['alert', 'ready'], person_labels: ['review'] };
+  const registry = indexRegistry([
+    row('decided', { alerts: [{ goes_to: 'person', action: 'Add credit.' }] }),
+    row('serious', { alerts: [{ goes_to: 'incident' }] }),
+    row('old-one', { owning_repo: 'archived' }),
+    row('old-two', { owning_repo: 'archived' }),
+  ]);
+  const log = ['decided', 'serious', 'old-one', 'old-two', 'stranger'].map((name) => fired(1, name));
+  log.push(fired(1, 'stranger', { alert_class: 'other' }));
+  const filed = await visit(1, log, labels, registry);
+  assert.deepEqual(
+    issues.map((issue) => [issue.title, issue.labels]),
+    [
+      'decided: job_failed',
+      'serious: job_failed',
+      'archived: its alerts have no way to a repair',
+      'systemd_unit=stranger.service: its alerts cannot be placed',
+    ].map((title) => [`Alert: ${title}`, ['alert', 'review']]),
+  );
+  assert.equal(filed.length, 4);
+  assert.match(String(issues[0]?.body), /Add credit\./);
+  assert.match(String(issues[2]?.body), /- `old-one`: .*\n- `old-two`: /);
+  assert.deepEqual(await visit(1, log, labels, registry), []); // the same input files nothing new
+  assert.deepEqual(
+    await visit(26, [], labels, registry),
+    [1, 2, 3, 4].map((number) => ['closed', number]),
+  );
 });
 
 test('an alert with a known wait is not filed until its date, and its open issue is left as is', async () => {
@@ -360,7 +397,7 @@ test('a failing timer and its own failing check make one issue', async () => {
   ]);
 });
 
-test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
+test('a flood is capped with the worst alerts first, and a row the drafter would turn away goes to a person', async () => {
   const { issues, visit } = tracker();
   const flood = [fired(1, 'good', { severity: 'warning' }), fired(1, 'bad', { severity: 'critical' })];
   assert.deepEqual(await visit(1, flood, { max_new: 1 }), [
@@ -368,12 +405,17 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
     ['capped', undefined],
   ]);
   assert.match(String(issues[0]?.title), /bad/);
-  const paths = (...source_paths: string[]) =>
-    visit(1, [fired(1, 'job')], {}, indexRegistry([row('job', { source_paths })]));
+  const paths = async (...source_paths: string[]) => {
+    const { issues, visit } = tracker();
+    const labels = { labels: ['alert', 'ready'], person_labels: ['review'] };
+    await visit(1, [fired(1, 'job')], labels, indexRegistry([row('job', { source_paths })]));
+    return issues[0];
+  };
   for (const wrong of [['src/gone.py'], ['src/pack', 'gone'], ['src'], ['src/job']])
-    assert.deepEqual(await paths(...wrong), [['refused', undefined]], wrong.join());
-  assert.deepEqual(await paths('src/pack'), [['filed', 2]]);
-  assert.match(String(issues[1]?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
+    assert.deepEqual((await paths(...wrong))?.labels, ['alert', 'review'], wrong.join());
+  const good = await paths('src/pack');
+  assert.deepEqual(good?.labels, ['alert', 'ready']);
+  assert.match(String(good?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
 });
 
 test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
@@ -559,7 +601,13 @@ test('an open incident goes to the incident process and never gets a drafted iss
     firings[0]?.message,
     'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
   );
-  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
+  const { issues, visit } = tracker();
+  await visit(1, alerts, {}, registry);
+  // Only the one that nobody could read.
+  assert.deepEqual(
+    issues.map((issue) => issue.title),
+    ['Alert: incident records: its alerts cannot be placed'],
+  );
 });
 
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
@@ -639,7 +687,7 @@ test('a run fails without proof that the log was written, on a refused issue or 
   assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).steps[0].log, 'missing');
   assert.equal('log_missing' in summary, false);
   const refused = await run({ ...config, issues }, now);
-  assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 1 }]);
+  assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 2 }]);
 
   writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
   await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });

@@ -199,7 +199,7 @@ export function runtimeKey(detail: Json): string {
 }
 
 /**
- * Entries whose alert reaches nobody: only a `fix` is filed, a `silent` alert is shown nowhere, and a `stored` one only
+ * Entries whose alert reaches nobody: an issue is no page, a `silent` alert is shown nowhere, and a `stored` one only
  * on the console's fault list. That list is where a person's alert may wait (Brian, 2026-12-23), but an incident needs
  * someone now. So: any handled entry that is `silent`, and an incident that is `stored`. Each is `component/name`.
  */
