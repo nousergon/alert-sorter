@@ -48,6 +48,8 @@ interface State {
   readonly last: string;
   /** For an alert that check results raise: every check that did. */
   readonly checks?: readonly string[];
+  /** Whether the text asks a person, not the drafter. */
+  readonly person?: boolean;
   /** Only while this program's own close stands: the end of the log that was quiet. */
   readonly quiet?: string;
 }
@@ -120,42 +122,43 @@ export async function fileIssues(
 
   // The most severe first, so that the cap never holds those back.
   const rank = (group: readonly Firing[]) => Math.max(...group.map((f) => SEVERITIES.indexOf(f.severity)));
-  const groups = Map.groupBy(firings.filter(isLive), (f) => keyOf(taskOf(f)));
+  const groups = Map.groupBy(firings.filter(isLive), keyOf);
   for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
     const [first] = group;
     if (!first) continue;
-    const task = taskOf(first);
-    const { component, condition } = task;
-    const issue = known.get(keyOf(task));
+    const { component, condition } = first;
+    const issue = known.get(keyOf(first));
     // An older result of a second check must not move the time back: the issue would look quiet too early.
     const seen = issue?.open ? Date.parse(issue.state.last) : 0;
     const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
     const before = issue?.open ? (issue.state.checks ?? []) : [];
-    // A folded watcher alert is no check: no check result could ever settle it. Neither could one settle a whole sender.
-    const raised = group
-      .filter((f) => !task.shared && !f.foldedFrom && raisedByCheck(f, settled))
-      .map((f) => f.instance);
+    // A folded watcher alert is no check: no check result could ever settle it.
+    const raised = group.filter((f) => !f.foldedFrom && raisedByCheck(f, settled)).map((f) => f.instance);
     const checks = raised.length || before.length ? [...new Set([...before, ...raised])] : undefined;
-    const state = { component, condition, last, ...(checks && { checks }) };
     await attempt(component, condition, async () => {
-      const log = units && first.unit && !issue?.open ? renderLog(units(first.unit)) : undefined;
+      const repo = `${owner}/${first.repo}`;
+      let files: string[] = [];
+      let reasons = [...new Set(group.map((f) => inline(f.reason).slice(0, 500)))];
+      if (group.every((f) => f.outcome === 'fix')) {
+        if (!trees.has(repo)) trees.set(repo, readTree(call, repo));
+        files = matchFiles(first.sourcePaths, (await trees.get(repo)) ?? []);
+        const reason = refusal(files, first.check, config.max_files);
+        reasons = reason ? [reason] : [];
+      }
+      const person = reasons.length > 0;
+      const state = { component, condition, last, ...(checks && { checks }), ...(person && { person }) };
+      // The text and the labels of an issue stay as they are, unless the work goes from the drafter to a person or back.
+      const moved = issue !== undefined && person !== (issue.state.person ?? false);
+      const log = units && first.unit && (moved || !issue?.open) ? renderLog(units(first.unit)) : undefined;
       const missing = log?.missing ? { log: 'missing' as const } : {};
+      const labels = person || log?.missing ? [label, ...(config.person_labels ?? [])] : config.labels;
+      const render = () =>
+        renderBody(person ? renderPerson(first, reasons) : renderFix(repo, first, files), group, state, log?.section);
       if (!issue) {
         if (filed >= config.max_new) return { action: 'capped' };
-        const repo = `${owner}/${first.repo}`;
-        let files: string[] = [];
-        let reasons = [...new Set(group.map((f) => `\`${inline(f.component)}\`: ${inline(f.reason)}`))];
-        if (group.every((f) => f.outcome === 'fix')) {
-          if (!trees.has(repo)) trees.set(repo, readTree(call, repo));
-          files = matchFiles(first.sourcePaths, (await trees.get(repo)) ?? []);
-          const reason = refusal(files, first.check, config.max_files);
-          reasons = reason ? [reason] : [];
-        }
         filed++;
         const title = `Alert: ${inline(component)}: ${inline(condition)}`.slice(0, 200);
-        const how = reasons.length ? renderPerson(task, reasons) : renderFix(repo, first, files);
-        const body = renderBody(how, group, state, log?.section ?? '');
-        const labels = reasons.length || log?.missing ? [label, ...(config.person_labels ?? [])] : config.labels;
+        const body = render();
         const created = await write('POST', path, { title, body, labels });
         return {
           action: 'filed',
@@ -166,15 +169,15 @@ export async function fileIssues(
         };
       }
       const { number } = issue;
-      const body = issue.body.replace(STATE, () => renderState(state));
+      const change = moved ? { body: render(), labels } : { body: issue.body.replace(STATE, () => renderState(state)) };
       if (issue.open) {
-        if (last <= issue.state.last && (checks?.length ?? 0) <= before.length) return undefined;
-        await write('PATCH', `${path}/${number}`, { body });
+        if (!moved && last <= issue.state.last && (checks?.length ?? 0) <= before.length) return undefined;
+        await write('PATCH', `${path}/${number}`, change);
         return { action: 'updated', number };
       }
       if (issue.ruledOut) return { action: 'ruled_out', number };
       if (Date.parse(last) <= issue.closedAt) return undefined;
-      await write('PATCH', `${path}/${number}`, { state: 'open', body });
+      await write('PATCH', `${path}/${number}`, { state: 'open', ...change });
       await write('POST', `${path}/${number}/comments`, {
         body: `Reopened: the alert fired again at ${last}, after this issue was closed.${log?.section ?? ''}`,
       });
@@ -182,7 +185,7 @@ export async function fileIssues(
     });
   }
 
-  const present = new Set(firings.map((f) => keyOf(taskOf(f))));
+  const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
   for (const [key, { number, open, state, body }] of known) {
@@ -207,16 +210,11 @@ export async function fileIssues(
       return { action: 'closed', number };
     });
   }
-  const open = openIssues(known, steps, config);
-  const links = firings.flatMap((f): [string, string][] => {
-    const link = f.outcome === 'waiting' ? undefined : open.get(keyOf(taskOf(f)));
-    return link ? [[keyOf(f), link]] : [];
-  });
-  return { steps, live: new Map(links) };
+  return { steps, live: liveIssues(known, steps, config) };
 }
 
-/** The address of each task's open issue after this run. A dry run opens, reopens and closes nothing. */
-function openIssues(known: ReadonlyMap<string, Issue>, steps: readonly IssueStep[], config: IssueConfig) {
+/** The address of each key's open issue after this run. A dry run opens, reopens and closes nothing. */
+function liveIssues(known: ReadonlyMap<string, Issue>, steps: readonly IssueStep[], config: IssueConfig) {
   const open = new Map([...known].filter(([, issue]) => issue.open).map(([key, { number }]) => [key, number]));
   for (const step of config.dry_run ? [] : steps) {
     if (step.action === 'closed') open.delete(keyOf(step));
@@ -238,23 +236,6 @@ const isLive = (f: Firing) => f.outcome !== 'waiting' && !hasOwnPage(f) && (f.cl
 
 /** An incident record has its own issue in the incident process. */
 const hasOwnPage = (f: Firing) => f.outcome === 'incident' && INCIDENT_ROW[1].some((row) => row.id === f.component);
-
-/** What the issue is about: the fault, or what all of a sender's or a repository's alerts lack (`shared`). */
-function taskOf(f: Firing): { component: string; condition: string; shared?: string } {
-  if (f.outcome === 'fix-alert')
-    return {
-      component: f.component,
-      condition: 'its alerts cannot be placed',
-      shared: 'Give the sender a registry row, or mend what its alerts lack.',
-    };
-  if (f.outcome === 'unrouted')
-    return {
-      component: f.repo || 'a row without owning_repo',
-      condition: 'its alerts have no way to a repair',
-      shared: 'Complete each registry row, or mark it as retired. If the repository is worked on, let it take repairs.',
-    };
-  return { component: f.component, condition: f.condition };
-}
 
 /** The issue of each key: the oldest open one, or else the newest closed one. */
 async function readIssues(call: Call, path: string, label: string): Promise<Map<string, Issue>> {
@@ -369,18 +350,18 @@ ${code(first.check.split('\n').filter((line) => line.trim()))}
 - The cause is fixed, so the alert stops. Muting, delaying, filtering or relabelling the alert is no fix.
 - Each check above passes.`;
 
-const renderPerson = (task: ReturnType<typeof taskOf>, reasons: readonly string[]) => `\
-A person has to look at \`${inline(task.component)}\`: ${task.shared ? inline(task.condition) : `\`${inline(task.condition)}\``}.
+const renderPerson = (first: Firing, reasons: readonly string[]) => `\
+A person has to look at the alert \`${inline(first.condition)}\` of \`${inline(first.component)}\`.
 
 ## Why
 
-${list(reasons.slice(0, 100).map((reason) => reason.slice(0, 500)))}
+${list(reasons)}
 
 ## Acceptance
 
-- ${task.shared ?? 'The cause is fixed, so the alert stops, or its registry row holds a wait with a date and a reason.'}`;
+- The cause is fixed, so the alert stops, or the component's registry row holds a wait with a date and a reason.`;
 
-function renderBody(how: string, group: readonly Firing[], state: State, log: string): string {
+function renderBody(how: string, group: readonly Firing[], state: State, log = ''): string {
   const alert = group
     .map((f) => `${new Date(f.lastAt).toISOString()} ${f.severity} ${f.instance}\n${f.message}`)
     .join('\n')
