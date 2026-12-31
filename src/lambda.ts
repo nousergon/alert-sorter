@@ -27,6 +27,34 @@ function classify(path: string, record: AlertRecord) {
   }
 }
 
+function unresolved(delivery_rule: string) {
+  return { delivery: 'unresolved', delivery_rule };
+}
+
+function alarmDelivery(detail: Json) {
+  if (detail.severity_raw === 'INSUFFICIENT_DATA') return { delivery: 'none', delivery_rule: 'insufficient_data' };
+  const path = process.env.ALERT_SORTER_SEND_INDEX;
+  if (!path?.trim()) return unresolved('send_index_not_configured');
+  let index: unknown;
+  try {
+    index = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    return unresolved(error instanceof SyntaxError ? 'invalid_send_index' : 'unreadable_send_index');
+  }
+  if (!isObject(index) || index.version !== 1) return unresolved('unsupported_send_index_version');
+  if (!isObject(index.kinds)) return unresolved('invalid_send_index');
+  const name = text(detail.alert_class);
+  if (!Object.hasOwn(index.kinds, name)) return unresolved('missing_alert_class');
+  const entry = index.kinds[name];
+  const send = isObject(entry) ? entry.send : undefined;
+  if (send === 'stored') return { delivery: 'none', delivery_rule: send };
+  if (send !== 'page' && send !== 'silent') return unresolved('invalid_send_entry');
+  return {
+    delivery: send === 'page' && detail.state === 'opened' ? 'telegram_page' : 'telegram_silent',
+    delivery_rule: send,
+  };
+}
+
 export async function handler(event: unknown) {
   const path = process.env.ALERT_SORTER_CONFIG;
   if (!path) throw new RunError('ALERT_SORTER_CONFIG is required');
@@ -44,6 +72,7 @@ export async function handler(event: unknown) {
     component: item.component,
     condition: item.condition,
     outcome: record.detail.state === 'cleared' ? 'cleared' : (item.firing?.outcome ?? 'informational'),
+    ...(record.seen.source === 'cloudwatch' && alarmDelivery(record.detail)),
   };
   console.log(JSON.stringify(decision));
   return decision;

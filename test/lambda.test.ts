@@ -31,7 +31,11 @@ function setup(t: TestContext) {
   const registry = mkdtempSync(join(tmpdir(), 'sorter-'));
   const path = join(registry, 'config.json');
   const previous = process.env.ALERT_SORTER_CONFIG;
+  const previousIndex = process.env.ALERT_SORTER_SEND_INDEX;
+  delete process.env.ALERT_SORTER_SEND_INDEX;
   t.after(() => {
+    if (previousIndex === undefined) delete process.env.ALERT_SORTER_SEND_INDEX;
+    else process.env.ALERT_SORTER_SEND_INDEX = previousIndex;
     if (previous === undefined) delete process.env.ALERT_SORTER_CONFIG;
     else process.env.ALERT_SORTER_CONFIG = previous;
     rmSync(registry, { recursive: true, force: true });
@@ -91,13 +95,15 @@ test('missing, blank or non-string severity produces a fix-alert decision instea
   }
 });
 
-test('only ALARM fires and each change keeps its history id even when the bus time differs', async (t) => {
+test('only ALARM can page and retries log one decision with the hourly history id', async (t) => {
   const { registry, lines } = setup(t);
   const path = join(registry, 'history.json');
-  for (const [value, outcome] of Object.entries({
-    ALARM: 'incident',
-    OK: 'cleared',
-    INSUFFICIENT_DATA: 'informational',
+  const index = join(registry, 'send.json');
+  process.env.ALERT_SORTER_SEND_INDEX = index;
+  for (const [value, { outcome, routes }] of Object.entries({
+    ALARM: { outcome: 'incident', routes: { page: 'telegram_page', silent: 'telegram_silent', stored: 'none' } },
+    OK: { outcome: 'cleared', routes: { page: 'telegram_silent', silent: 'telegram_silent', stored: 'none' } },
+    INSUFFICIENT_DATA: { outcome: 'informational', routes: { page: 'none', silent: 'none', stored: 'none' } },
   })) {
     writeFileSync(
       path,
@@ -115,18 +121,53 @@ test('only ALARM fires and each change keeps its history id even when the bus ti
     );
     const seen = readAlarms(path, 0, Date.parse(alert.time))[0]?.seen;
     const detail = { ...alarm.detail, state: { ...alarm.detail.state, value } };
-    const decision = await handler({ ...alarm, detail });
-    assert.deepEqual(decision, {
-      run_id: alarm.id,
-      source: seen?.source,
-      source_id: seen?.id,
-      component: 'job',
-      condition: 'late',
-      outcome,
-    });
-    assert.equal(lines.shift(), JSON.stringify(decision));
+    for (const [send, delivery] of Object.entries(routes)) {
+      writeFileSync(index, JSON.stringify({ version: 1, kinds: { late: { send } } }));
+      const expected = {
+        run_id: alarm.id,
+        source: seen?.source,
+        source_id: seen?.id,
+        component: 'job',
+        condition: 'late',
+        outcome,
+        delivery,
+        delivery_rule: value === 'INSUFFICIENT_DATA' ? 'insufficient_data' : send,
+      };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        assert.deepEqual(await handler({ ...alarm, detail }), expected);
+        assert.deepEqual(lines.splice(0), [JSON.stringify(expected)]);
+      }
+    }
   }
-  assert.deepEqual(lines, []);
+});
+
+test('missing or malformed routes cannot look like deliberate suppression or hide an unknown sender', async (t) => {
+  const { registry, lines } = setup(t);
+  const index = join(registry, 'private.json');
+  const detail = { ...alarm.detail, alarmName: 'other' };
+  async function check(rule: string) {
+    const decision = await handler({ ...alarm, detail });
+    assert.equal(decision.outcome, 'fix-alert');
+    assert.equal(decision.delivery, 'unresolved');
+    assert.equal(decision.delivery_rule, rule);
+    assert.deepEqual(lines.splice(0), [JSON.stringify(decision)]);
+    assert.doesNotMatch(JSON.stringify(decision), /private/);
+  }
+  await check('send_index_not_configured');
+  process.env.ALERT_SORTER_SEND_INDEX = index;
+  await check('unreadable_send_index');
+  writeFileSync(index, '{private');
+  await check('invalid_send_index');
+  writeFileSync(index, JSON.stringify({ version: 2, kinds: {} }));
+  await check('unsupported_send_index_version');
+  writeFileSync(index, JSON.stringify({ version: 1, kinds: [] }));
+  await check('invalid_send_index');
+  writeFileSync(index, JSON.stringify({ version: 1, kinds: {} }));
+  await check('missing_alert_class');
+  for (const entry of [null, {}, { send: 'private' }, { send: ['page'] }]) {
+    writeFileSync(index, JSON.stringify({ version: 1, kinds: { other: entry } }));
+    await check('invalid_send_entry');
+  }
 });
 
 test('invalid events and missing or unreadable settings fail without exposing input or file errors', async (t) => {
