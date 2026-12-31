@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { alarm, alert, timestamp, writeConfig } from './lambda-fixtures.ts';
+import { alarm, alert, sendIndex, timestamp, writeConfig } from './lambda-fixtures.ts';
 
 test('the handler zip is reproducible and routes both events without the checkout or dev dependencies', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'sorter-'));
@@ -40,7 +40,7 @@ test('the handler zip is reproducible and routes both events without the checkou
         version: 1, generated_utc: '${alert.time}',
         config: ${readFileSync(config, 'utf8')},
         registry_yaml: { 'job.yaml': ${JSON.stringify(readFileSync(join(registry, 'job.yaml'), 'utf8'))} },
-        send_index: { version: 1, kinds: { late: { send: 'silent' } } },
+        send_index: ${JSON.stringify(sendIndex({ late: { send: 'silent' } }))},
       }));
 
       assert.deepEqual(await handler(${JSON.stringify(alert)}), {

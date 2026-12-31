@@ -6,7 +6,7 @@ import { type TestContext, test } from 'node:test';
 import { handler } from '../src/lambda.ts';
 import { RunError } from '../src/log.ts';
 import { createHandler } from '../src/snapshot.ts';
-import { alarm, alert, writeConfig } from './lambda-fixtures.ts';
+import { alarm, alert, sendIndex, writeConfig } from './lambda-fixtures.ts';
 
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'rules-'));
@@ -28,7 +28,7 @@ function setup(t: TestContext) {
       'job.yaml': readFileSync(join(root, 'job.yaml'), 'utf8'),
       'other.yaml': 'component_id: other\n',
     },
-    send_index: { version: 1, kinds: { late: { send: 'silent' } } },
+    send_index: sendIndex({ late: { send: 'silent' } }),
   };
   writeFileSync(join(root, 'other.yaml'), snapshot.registry_yaml['other.yaml']);
   writeFileSync(index, JSON.stringify(snapshot.send_index));

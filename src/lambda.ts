@@ -41,7 +41,7 @@ function alarmDelivery(detail: Json, path = process.env.ALERT_SORTER_SEND_INDEX)
   } catch (error) {
     return unresolved(error instanceof SyntaxError ? 'invalid_send_index' : 'unreadable_send_index');
   }
-  if (!isObject(index) || index.version !== 1) return unresolved('unsupported_send_index_version');
+  if (!isObject(index) || index.schema_version !== 1) return unresolved('unsupported_send_index_version');
   if (!isObject(index.kinds)) return unresolved('invalid_send_index');
   const name = text(detail.alert_class);
   if (!Object.hasOwn(index.kinds, name)) return unresolved('missing_alert_class');
