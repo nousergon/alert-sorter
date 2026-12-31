@@ -117,6 +117,11 @@ Three more sources, each optional, and the catalog that a run can write:
 
 The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person`, `unrouted` or `fix-alert`, which have no destination yet. It also counts `unrouted` and `unmatched` senders. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
 
+## Event handler
+
+On Node 26, run `npm run package` to build `dist/alert-sorter.zip`, or `npm run package -- path/to/handler.zip` to choose the output file.
+The handler reads the settings file at `ALERT_SORTER_CONFIG` and the alarm send index at `ALERT_SORTER_SEND_INDEX`.
+
 ## Work on it
 
 `npm run check` runs format, lint, types and tests, as CI does. `npm run fix` fixes format.

@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node src/main.ts",
+    "package": "bash scripts/package.sh",
     "fix": "biome check --write .",
     "check": "biome ci . && tsc && node --test \"test/**/*.test.ts\""
   },
