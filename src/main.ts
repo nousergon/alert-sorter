@@ -22,6 +22,8 @@ interface Config {
   probe_origin: string;
   max_gap_hours: number;
   served_repos: string[];
+  /** Repositories being retired, each with an end date and a reason. */
+  retiring?: unknown;
   /** Additions by component_id, for rows in repositories that are frozen until they are archived. */
   rows?: Record<string, RowAddition>;
   /** For each unit that watches others: the pattern whose first group is the failed unit's name in `identity_key`. */
@@ -42,7 +44,7 @@ interface Config {
   issues?: IssueConfig;
 }
 
-type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'additions';
+type Kind = 'string' | 'number' | 'boolean' | 'list' | 'patterns' | 'additions' | 'retiring';
 const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   log: 'string',
   registry: 'string',
@@ -51,6 +53,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   probe_origin: 'string',
   max_gap_hours: 'number',
   served_repos: 'list',
+  retiring: 'retiring',
   rows: 'additions',
   watchers: 'patterns',
   checks: 'string',
@@ -70,6 +73,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
 };
 const OPTIONAL = [
   'rows',
+  'retiring',
   'watchers',
   'checks',
   'incidents',
@@ -129,6 +133,7 @@ function fits(field: unknown, kind: Kind): boolean {
     );
   if (kind === 'patterns') return isObject(field) && Object.values(field).every(isPattern);
   if (kind === 'number') return typeof field === 'number' && field > 0;
+  if (kind === 'retiring') return field === undefined || (typeof field === 'object' && field !== null);
   return typeof field === kind && field !== '';
 }
 
@@ -164,11 +169,12 @@ export async function run(config: Config, now: number): Promise<Json> {
   const { firings, informational, observed, unmatched } = sortAlerts(read, registry, {
     servedRepos: config.served_repos,
     now,
+    retiring: config.retiring,
     watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
   });
   const units = config.units ? readUnits(config.units) : undefined;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
-  const { steps, live } = config.issues
+  const { steps, live, no_issue } = config.issues
     ? await fileIssues(firings, config.issues, {
         now,
         quiet,
@@ -177,7 +183,11 @@ export async function run(config: Config, now: number): Promise<Json> {
         call: github(),
         ...(units && { units }),
       })
-    : { steps: [], live: new Map<string, string>() };
+    : {
+        steps: [],
+        live: new Map<string, string>(),
+        no_issue: firings.filter((f) => f.clearedAt === undefined && f.outcome !== 'waiting').length,
+      };
   const events = eventRows(observed);
   const faults = faultRows(observed, live);
   // A failed write fails the run: a catalog that silently stops looks like a quiet fleet.
@@ -193,7 +203,14 @@ export async function run(config: Config, now: number): Promise<Json> {
   const summary = {
     run_id: runId,
     step: 'sort',
-    outcome: steps.some(({ action }) => action === 'failed') ? 'failed' : 'ok',
+    outcome:
+      steps.some(({ action }) => action === 'failed') ||
+      (config.issues !== undefined &&
+        !(config.issues.dry_run ?? false) &&
+        no_issue > 0 &&
+        steps.filter(({ action }) => action === 'filed').length < config.issues.max_new)
+        ? 'failed'
+        : 'ok',
     records: records.length,
     unreadable,
     checks: checks.alerts.length,
@@ -223,6 +240,7 @@ export async function run(config: Config, now: number): Promise<Json> {
       ),
     ].sort(),
     waiting: count('waiting'),
+    no_issue,
     events: events.length,
     faults: faults.length,
     undelivered: undelivered(faults),

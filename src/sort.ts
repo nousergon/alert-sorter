@@ -12,6 +12,8 @@ export interface Rules {
   readonly watchers?: Readonly<Record<string, RegExp>>;
   /** The run's time, which a known wait is measured from. */
   readonly now: number;
+  /** Repositories being retired, each with an end date and a reason. */
+  readonly retiring?: unknown;
 }
 
 /** One firing of one condition. */
@@ -104,9 +106,11 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       observed.push(seen);
       continue;
     }
-    const fault = faultOf(runtime, components.length, condition, severity);
+    const retiringWait = component ? retiringRepoWait(component.repo, rules) : retiringSenderWait(runtime, rules);
+    const fault = retiringWait ? '' : faultOf(runtime, components.length, condition, severity);
     if (firing) {
       if (fault) Object.assign(firing, { outcome: 'fix-alert', reason: fault });
+      else if (retiringWait) Object.assign(firing, waitOutcomeRetiring(retiringWait, rules.now));
       firing.lastAt = at;
       firing.count++;
       firing.flapped ||= firing.clearedAt !== undefined;
@@ -121,9 +125,11 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
       condition: condition || 'unnamed',
       watched: subject !== '',
       instance,
-      ...(fault || !component
-        ? { outcome: 'fix-alert' as const, reason: fault }
-        : place(component, [text(detail.alert_class), text(detail.source)], rules)),
+      ...(retiringWait
+        ? waitOutcomeRetiring(retiringWait, rules.now)
+        : fault || !component
+          ? { outcome: 'fix-alert' as const, reason: fault }
+          : place(component, [text(detail.alert_class), text(detail.source)], rules)),
       ...(component?.unit && { unit: component.unit }),
       repo: component?.repo ?? '',
       sourcePaths: component?.sourcePaths ?? [],
@@ -187,6 +193,8 @@ function place(
   names: readonly string[],
   rules: Rules,
 ): { outcome: Outcome; reason: string; waitUntil?: string } {
+  const retiring = retiringRepoWait(component.repo, rules);
+  if (retiring) return waitOutcomeRetiring(retiring, rules.now);
   // The closest name wins: the class, then the source, then the exception for all other alerts.
   // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
   const named = [...names.filter(Boolean), ''].flatMap((name) =>
@@ -231,6 +239,112 @@ function place(
   return missing.length
     ? { outcome: 'unrouted', reason: `the registry row lacks ${missing.join(' and ')}` }
     : { outcome: 'fix', reason: 'served repository with source_paths and check' };
+}
+
+/** Normalize the `retiring` setting into a map of repository -> wait. */
+function retiringRepoWait(repo: string, rules: Rules): { until: string; reason: string } | undefined {
+  const { repos } = normalizeRetiring(
+    rules.retiring ??
+      (rules as { retiringRepos?: unknown }).retiringRepos ??
+      (rules as { retiredRepos?: unknown }).retiredRepos,
+  );
+  return repo ? repos.get(repo) : undefined;
+}
+
+/** A sender without a row that belongs to a retiring repository. */
+function retiringSenderWait(runtime: string, rules: Rules): { until: string; reason: string } | undefined {
+  const { senders } = normalizeRetiring(
+    rules.retiring ??
+      (rules as { retiringRepos?: unknown }).retiringRepos ??
+      (rules as { retiredRepos?: unknown }).retiredRepos,
+  );
+  if (!runtime) return undefined;
+  return senders.get(runtime) ?? senders.get(plain(runtime));
+}
+
+function waitOutcomeRetiring(
+  wait: { until: string; reason: string },
+  now: number,
+): { outcome: Outcome; reason: string; waitUntil?: string } {
+  const end = waitEnd(wait);
+  if (Number.isNaN(end))
+    return {
+      outcome: 'person',
+      reason:
+        'its repository is being retired, but the wait is refused: wait_until needs a YYYY-MM-DD date and a reason',
+    };
+  if (end - now > MAX_WAIT)
+    return {
+      outcome: 'person',
+      reason: `its repository is being retired, but the wait is refused: ${wait.until} is more than 30 days after this run`,
+    };
+  if (now >= end)
+    return {
+      outcome: 'person',
+      reason: `its known wait ended with ${wait.until} (${wait.reason}): move or retire the component`,
+      waitUntil: wait.until,
+    };
+  return {
+    outcome: 'waiting',
+    reason: `a known wait until the end of ${wait.until} (UTC): ${wait.reason}`,
+    waitUntil: wait.until,
+  };
+}
+
+function normalizeRetiring(raw: unknown): {
+  repos: Map<string, { until: string; reason: string }>;
+  senders: Map<string, { until: string; reason: string }>;
+} {
+  const repos = new Map<string, { until: string; reason: string }>();
+  const senders = new Map<string, { until: string; reason: string }>();
+  const toWait = (entry: unknown): { until: string; reason: string } | undefined => {
+    if (!entry || typeof entry !== 'object') return undefined;
+    const e = entry as Record<string, unknown>;
+    const until = text(e.until ?? e.wait_until ?? e.end ?? e.end_date ?? e.date);
+    const reason = text(e.reason);
+    return { until, reason };
+  };
+  const addRepo = (repo: string, entry: unknown) => {
+    const wait = toWait(entry);
+    if (repo && wait) repos.set(repo, wait);
+    const e = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const senderList = [e.senders, e.components, e.names, e.members]
+      .flat()
+      .filter((x) => typeof x === 'string') as string[];
+    for (const sender of senderList) {
+      const w = toWait(e) ?? wait;
+      if (w) senders.set(sender, w);
+    }
+  };
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as Record<string, unknown>;
+      const repo = text(e.repo ?? e.repository ?? e.name);
+      addRepo(repo, item);
+    }
+  } else if (raw && typeof raw === 'object') {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (value && typeof value === 'object' && ('repo' in (value as object) || 'repository' in (value as object))) {
+        addRepo(
+          text((value as Record<string, unknown>).repo ?? (value as Record<string, unknown>).repository ?? key),
+          value,
+        );
+      } else {
+        // key is repository name
+        addRepo(key, value);
+      }
+    }
+  }
+  return { repos, senders };
+}
+
+function plain(value: string): string {
+  return `~${value
+    .replace(/^(?:[a-z_]+=)+/, '')
+    .replace(/\.(?:service|timer)$/, '')
+    .toLowerCase()
+    .replaceAll('_', '-')}`;
 }
 
 const DAY = 86_400_000;

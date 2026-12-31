@@ -272,8 +272,14 @@ test('an issue stays open while an alert that nobody could place may be its own'
   const { visit } = tracker();
   const log = [fired(1 * HOUR, 'good'), fired(20 * HOUR, 'stranger')];
   await visit(2, log);
-  assert.deepEqual(await visit(26, log), [['held', 1]]);
-  assert.deepEqual(await visit(45, log), [['closed', 1]]);
+  assert.deepEqual(await visit(26, log), [
+    ['filed', 2],
+    ['held', 1],
+  ]);
+  assert.deepEqual(await visit(45, log), [
+    ['closed', 1],
+    ['closed', 2],
+  ]);
 });
 
 test('a check result that went missing never closes the issue that it raised', async () => {
@@ -559,7 +565,10 @@ test('an open incident goes to the incident process and never gets a drafted iss
     firings[0]?.message,
     'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
   );
-  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
+  assert.deepEqual(await tracker().visit(1, alerts, {}, registry), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
 });
 
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
@@ -639,7 +648,7 @@ test('a run fails without proof that the log was written, on a refused issue or 
   assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).steps[0].log, 'missing');
   assert.equal('log_missing' in summary, false);
   const refused = await run({ ...config, issues }, now);
-  assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 1 }]);
+  assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 2 }]);
 
   writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
   await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
