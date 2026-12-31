@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -24,15 +24,24 @@ test('the handler zip is reproducible and routes both events without the checkou
 
   const registry = mkdtempSync(join(root, 'registry-'));
   const config = writeConfig(registry);
-  const index = join(registry, 'send.json');
-  writeFileSync(index, JSON.stringify({ version: 1, kinds: { late: { send: 'silent' } } }));
 
   execFileSync(process.execPath, ['--input-type=module'], {
     cwd,
-    env: { ALERT_SORTER_CONFIG: config, ALERT_SORTER_SEND_INDEX: index },
+    env: { TMPDIR: root, ALERT_SORTER_SNAPSHOT_BUCKET: 'bucket', ALERT_SORTER_SNAPSHOT_KEY: 'key' },
     input: `
       import assert from 'node:assert/strict';
-      import { handler } from './index.mjs';
+      import * as entry from './index.mjs';
+      import { createHandler, handler as snapshot } from './src/snapshot.ts';
+
+      assert.deepEqual(Object.keys(entry), ['handler']);
+      assert.equal(typeof entry.handler, 'function');
+      assert.equal(entry.handler, snapshot);
+      const handler = createHandler(async () => JSON.stringify({
+        version: 1, generated_utc: '${alert.time}',
+        config: ${readFileSync(config, 'utf8')},
+        registry_yaml: { 'job.yaml': ${JSON.stringify(readFileSync(join(registry, 'job.yaml'), 'utf8'))} },
+        send_index: { version: 1, kinds: { late: { send: 'silent' } } },
+      }));
 
       assert.deepEqual(await handler(${JSON.stringify(alert)}), {
         run_id: '${alert.id}', source: 'alert log', source_id: '${alert.id}',

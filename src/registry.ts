@@ -81,7 +81,8 @@ export function readRegistry(
 function readRow(folder: string, name: string): Json {
   let row: unknown;
   try {
-    row = parse(readFileSync(join(folder, name), 'utf8'), { uniqueKeys: false });
+    // YAML warnings can quote private input on stderr even when parsing fails.
+    row = parse(readFileSync(join(folder, name), 'utf8'), { uniqueKeys: false, logLevel: 'error' });
   } catch {
     row = undefined; // the parser's message quotes the file
   }

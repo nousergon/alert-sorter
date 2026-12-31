@@ -120,7 +120,7 @@ The run's line gives `undelivered`: open faults whose treatment reaches no one, 
 ## Event handler
 
 On Node 26, run `npm run package` to build `dist/alert-sorter.zip`, or `npm run package -- path/to/handler.zip` to choose the output file.
-The handler reads the settings file at `ALERT_SORTER_CONFIG` and the alarm send index at `ALERT_SORTER_SEND_INDEX`.
+For each event, the packaged handler reads one S3 snapshot at `ALERT_SORTER_SNAPSHOT_BUCKET` and `ALERT_SORTER_SNAPSHOT_KEY`. The function's Node runtime supplies `@aws-sdk/client-s3`.
 
 ## Work on it
 
