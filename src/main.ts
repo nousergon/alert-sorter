@@ -8,7 +8,7 @@ import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { type RowAddition, readRegistry, unreached } from './registry.ts';
-import { sortAlerts, summarize } from './sort.ts';
+import { type Rules, sortAlerts, summarize } from './sort.ts';
 import { readUnits } from './units.ts';
 
 const HOUR = 3600_000;
@@ -132,6 +132,14 @@ function fits(field: unknown, kind: Kind): boolean {
   return typeof field === kind && field !== '';
 }
 
+export function sortingRules(config: Config, now: number): Rules {
+  return {
+    servedRepos: config.served_repos,
+    now,
+    watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
+  };
+}
+
 export async function run(config: Config, now: number): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
@@ -161,11 +169,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...checks.clears,
     ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
-  const { firings, informational, observed, unmatched } = sortAlerts(read, registry, {
-    servedRepos: config.served_repos,
-    now,
-    watchers: Object.fromEntries(Object.entries(config.watchers ?? {}).map(([unit, p]) => [unit, new RegExp(p)])),
-  });
+  const { firings, informational, observed, unmatched } = sortAlerts(read, registry, sortingRules(config, now));
   const units = config.units ? readUnits(config.units) : undefined;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
   const { steps, live } = config.issues

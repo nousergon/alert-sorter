@@ -104,15 +104,31 @@ export const lostRecord = (file: string): Json => ({
 
 function parseRecord(source: string): AlertRecord | undefined {
   try {
-    const value: unknown = JSON.parse(source);
-    if (!isObject(value) || !isObject(value.detail)) return undefined;
-    const at = Date.parse(text(value.time));
-    // The bus gives each event an id. A record without one is still stored once: its own text is its id.
-    const seen = { source: 'alert log', id: text(value.id) || digest(source) };
-    return Number.isNaN(at) ? undefined : { at, detail: value.detail, seen };
+    return logRecord(JSON.parse(source), source);
   } catch {
     return undefined;
   }
+}
+
+/** EventBridge sends a full timestamp with an offset. Date.parse alone also accepts a lone number. */
+export function eventTime(value: unknown): number {
+  const time = text(value);
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/.test(time))
+    return Number.NaN;
+  const at = Date.parse(time);
+  if (Number.isNaN(at)) return at;
+  // Date.parse rolls a day such as February 30 into the next month.
+  const day = time.slice(0, 10);
+  return new Date(day).toISOString().startsWith(day) ? at : Number.NaN;
+}
+
+export function logRecord(value: unknown, source?: string): AlertRecord | undefined {
+  if (!isObject(value) || !isObject(value.detail)) return undefined;
+  const at = source === undefined ? eventTime(value.time) : Date.parse(text(value.time));
+  // Only the hourly reader can fall back to the original text for a record without a bus id.
+  const id = text(value.id) || (source && digest(source));
+  if (!id || Number.isNaN(at)) return undefined;
+  return { at, detail: value.detail, seen: { source: 'alert log', id } };
 }
 
 /** Whether a record of this severity raises an alert: the one rule, for the sorter and for a check's clears. */
