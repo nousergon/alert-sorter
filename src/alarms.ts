@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { type AlertRecord, isObject, type Json, lostRecord, RunError, text } from './log.ts';
+import { type AlertRecord, eventTime, isObject, type Json, lostRecord, RunError, text } from './log.ts';
 
 /** The cloud's word for each alarm state, as an alert. Only ALARM is a fault: no data is not a failure by itself. */
 const STATES: Record<string, { state: string | null; severity: string }> = {
@@ -50,6 +50,16 @@ export function readAlarms(path: string, from: number, now: number): AlertRecord
     return [alarmRecord(name, 'ALARM', text(alarm.StateReason), now, Number.isNaN(changed) ? now : changed, null)];
   });
   return [...changes, ...firing].sort((a, b) => a.at - b.at);
+}
+
+/** The bus may deliver a change later than it happened. Only the history tells us about delivery to SNS. */
+export function alarmChange(detail: Json): AlertRecord | undefined {
+  const name = text(detail.alarmName);
+  if (!name.trim() || !isObject(detail.state)) return undefined;
+  const value = text(detail.state.value);
+  const at = eventTime(detail.state.timestamp);
+  if (!Object.hasOwn(STATES, value) || Number.isNaN(at)) return undefined;
+  return alarmRecord(name, value, text(detail.state.reason), at, at, null);
 }
 
 function newState(data: unknown): { state: string; reason: string } | undefined {
