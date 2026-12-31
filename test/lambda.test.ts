@@ -6,30 +6,11 @@ import { type TestContext, test } from 'node:test';
 import { readAlarms } from '../src/alarms.ts';
 import { handler } from '../src/lambda.ts';
 import { RunError, readRecords } from '../src/log.ts';
-
-const alert = {
-  id: 'event-1',
-  time: '2026-01-01T01:00:00Z',
-  detail: {
-    runtime: { systemd_unit: 'watch.service' },
-    alert_class: 'failed',
-    severity: 'error',
-    severity_raw: 'error',
-    body: 'private body: worker.service',
-  },
-};
-const timestamp = '2026-01-01T00:59:59.123+0000';
-const alarm = {
-  id: 'event-2',
-  time: alert.time,
-  source: 'aws.cloudwatch',
-  'detail-type': 'CloudWatch Alarm State Change',
-  detail: { alarmName: 'late', state: { value: 'ALARM', timestamp, reason: 'private reason' } },
-};
+import { alarm, alert, timestamp, writeConfig } from './lambda-fixtures.ts';
 
 function setup(t: TestContext) {
   const registry = mkdtempSync(join(tmpdir(), 'sorter-'));
-  const path = join(registry, 'config.json');
+  const path = writeConfig(registry);
   const previous = process.env.ALERT_SORTER_CONFIG;
   const previousIndex = process.env.ALERT_SORTER_SEND_INDEX;
   delete process.env.ALERT_SORTER_SEND_INDEX;
@@ -41,24 +22,6 @@ function setup(t: TestContext) {
     rmSync(registry, { recursive: true, force: true });
   });
   process.env.ALERT_SORTER_CONFIG = path;
-  writeFileSync(
-    join(registry, 'job.yaml'),
-    'component_id: job\norigin: systemd:worker.service\nowning_repo: served\nsource_paths: [src]\ncheck: test\n',
-  );
-  writeFileSync(
-    path,
-    JSON.stringify({
-      registry,
-      log: registry,
-      report: join(registry, 'report'),
-      quiet_hours: 24,
-      probe_origin: 'probe',
-      max_gap_hours: 2,
-      served_repos: ['served'],
-      watchers: { 'watch.service': ': (.+)$' },
-      rows: { job: { alerts: [{ name: 'late', goes_to: 'incident' }] } },
-    }),
-  );
   const lines: string[] = [];
   t.mock.method(console, 'log', (line: string) => lines.push(line));
   return { registry, path, lines };
