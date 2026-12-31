@@ -40,7 +40,11 @@ test('the handler zip is reproducible and routes both events without the checkou
         version: 1, generated_utc: '${alert.time}',
         config: ${readFileSync(config, 'utf8')},
         registry_yaml: { 'job.yaml': ${JSON.stringify(readFileSync(join(registry, 'job.yaml'), 'utf8'))} },
+<<<<<<< HEAD
         send_index: ${JSON.stringify(sendIndex({ late: { send: 'silent' } }))},
+=======
+        send_index: { version: 1, kinds: { late: { send: 'silent' } } },
+>>>>>>> f783d1f888463bfa8be348532870cd0f3a6533ca
       }));
 
       assert.deepEqual(await handler(${JSON.stringify(alert)}), {
