@@ -182,18 +182,24 @@ function faultOf(runtime: string, rows: number, condition: string, severity: str
   return SEVERITIES.includes(severity) ? '' : 'the sender stated no known severity';
 }
 
+export function registryRule(component: Component | undefined, names: readonly string[], now: number) {
+  // The closest name wins: the class, then the source, then the exception for all other alerts.
+  // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
+  const named = [...names.filter(Boolean), ''].flatMap(
+    (name) => component?.exceptions.filter((entry) => entry.name === name) ?? [],
+  );
+  const exception = named.filter((entry) => !(entry.wait && now >= waitEnd(entry.wait)))[0];
+  const ended = named.find((entry) => entry.wait && now >= waitEnd(entry.wait))?.wait;
+  const action = (!exception?.wait && exception?.action) || 'no first step given';
+  return { exception, ended, action };
+}
+
 function place(
   component: Component,
   names: readonly string[],
   rules: Rules,
 ): { outcome: Outcome; reason: string; waitUntil?: string } {
-  // The closest name wins: the class, then the source, then the exception for all other alerts.
-  // A wait that has ended is no longer there; one that can't be read stays, and is refused below.
-  const named = [...names.filter(Boolean), ''].flatMap((name) =>
-    component.exceptions.filter((entry) => entry.name === name),
-  );
-  const exception = named.filter((entry) => !(entry.wait && rules.now >= waitEnd(entry.wait)))[0];
-  const ended = named.find((entry) => entry.wait && rules.now >= waitEnd(entry.wait))?.wait;
+  const { exception, ended, action } = registryRule(component, names, rules.now);
   if (exception?.wait) {
     const { until, reason } = exception.wait;
     const end = waitEnd(exception.wait);
@@ -213,7 +219,7 @@ function place(
   if (exception)
     return {
       outcome: exception.outcome,
-      reason: `its registry row says: ${exception.action || 'no first step given'}`,
+      reason: `its registry row says: ${action}`,
     };
   // A wait that ended where no fix can be drafted must not fall back to unrouted, where nobody sees it end.
   if (ended && !rules.servedRepos.includes(component.repo))

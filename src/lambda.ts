@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
+import type { createDelivery, Receipt } from './alarm-delivery.ts';
 import { alarmChange } from './alarms.ts';
 import { type AlertRecord, isObject, type Json, logRecord, RunError, text } from './log.ts';
 import { parseConfig, sortingRules } from './main.ts';
-import { readRegistry } from './registry.ts';
-import { sortAlerts } from './sort.ts';
+import { readRegistry, rowsOf, runtimeKey } from './registry.ts';
+import { registryRule, sortAlerts } from './sort.ts';
 
 function eventRecord(event: Json): AlertRecord | undefined {
   const { source, detail } = event;
@@ -20,7 +21,7 @@ function classify(path: string, record: AlertRecord) {
     const config = parseConfig(readFileSync(path, 'utf8'));
     const { registry } = readRegistry(config.registry, config.rows);
     const { observed } = sortAlerts([record], registry, sortingRules(config, record.at));
-    return observed[0];
+    return { item: observed[0], registry };
   } catch {
     // File errors and even configuration diagnostics can quote private input.
     throw new RunError('could not classify event with the sorter configuration');
@@ -55,7 +56,7 @@ function alarmDelivery(detail: Json) {
   };
 }
 
-export async function handler(event: unknown) {
+function decide(event: unknown) {
   const path = process.env.ALERT_SORTER_CONFIG;
   if (!path) throw new RunError('ALERT_SORTER_CONFIG is required');
   if (!isObject(event) || typeof event.id !== 'string' || !event.id.trim())
@@ -63,7 +64,7 @@ export async function handler(event: unknown) {
   const record = eventRecord(event);
   if (!record?.seen) throw new RunError('invalid or unsupported EventBridge event');
 
-  const item = classify(path, record);
+  const { item, registry } = classify(path, record);
   if (!item) throw new RunError('no decision');
   const decision = {
     run_id: event.id,
@@ -74,6 +75,33 @@ export async function handler(event: unknown) {
     outcome: record.detail.state === 'cleared' ? 'cleared' : (item.firing?.outcome ?? 'informational'),
     ...(record.seen.source === 'cloudwatch' && alarmDelivery(record.detail)),
   };
-  console.log(JSON.stringify(decision));
-  return decision;
+  return { decision, registry, record };
 }
+
+export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
+  return async (event: unknown) => {
+    const { decision, registry, record } = decide(event);
+    const { delivery } = decision;
+    let delivery_result: Receipt | undefined;
+    if (deliver && (delivery === 'telegram_page' || delivery === 'telegram_silent')) {
+      const rows = rowsOf(registry, runtimeKey(record.detail));
+      const { action } = registryRule(rows.length === 1 ? rows[0] : undefined, [decision.condition], record.at);
+      try {
+        delivery_result = await deliver({
+          ...decision,
+          delivery,
+          state: record.detail.state === 'cleared' ? 'cleared' : 'opened',
+          action,
+        });
+      } catch {
+        console.log(JSON.stringify({ ...decision, delivery_result: 'unknown' }));
+        throw new RunError('could not record alarm delivery');
+      }
+    }
+    const result = { ...decision, ...(delivery_result && { delivery_result }) };
+    console.log(JSON.stringify(result));
+    return result;
+  };
+}
+
+export const handler = createHandler();
