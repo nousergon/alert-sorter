@@ -15,11 +15,12 @@ One row per module. A new module adds its row.
 | `src/catalog.ts`     | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `src/sort.ts`        | The rules that give each alert one outcome, and what the report gets                            |
 | `src/issues.ts`      | One GitHub issue for each component and condition whose fix can be drafted                      |
+| `src/snapshot.ts`    | Loading one S3 rules snapshot into temporary files for each event                               |
 | `scripts/package.sh` | Building the reproducible event handler zip with its production dependencies                    |
 
 ## What it leaves to others
 
-- The caller copies the alert log, the check results, the incident list, Crucible's alert records and the registry to local folders, for example with `aws s3 sync`, and writes the cloud alarms to a file with the `aws` command. So this program needs no cloud library and no cloud credentials.
+- The caller copies the alert log, the check results, the incident list, Crucible's alert records and the registry to local folders, for example with `aws s3 sync`, and writes the cloud alarms to a file with the `aws` command. So the hourly run needs no cloud library and no cloud credentials.
 - The caller loads the catalog rows into PostgreSQL under its own credential, with the loader that owns the tables (`nousergon_lib.alerts_catalog` in nousergon-lib). So this program needs no database library and never holds that credential.
 
 It keeps no state of its own: an issue's hidden comment holds which alert it is for and when that last fired. The catalog's fault table records each fault's episodes too, but the run does not read them back yet.

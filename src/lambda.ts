@@ -32,9 +32,8 @@ function unresolved(delivery_rule: string) {
   return { delivery: 'unresolved', delivery_rule };
 }
 
-function alarmDelivery(detail: Json) {
+function alarmDelivery(detail: Json, path = process.env.ALERT_SORTER_SEND_INDEX) {
   if (detail.severity_raw === 'INSUFFICIENT_DATA') return { delivery: 'none', delivery_rule: 'insufficient_data' };
-  const path = process.env.ALERT_SORTER_SEND_INDEX;
   if (!path?.trim()) return unresolved('send_index_not_configured');
   let index: unknown;
   try {
@@ -56,8 +55,14 @@ function alarmDelivery(detail: Json) {
   };
 }
 
-function decide(event: unknown) {
-  const path = process.env.ALERT_SORTER_CONFIG;
+interface Rules {
+  path: string;
+  index: string;
+  rules_from: string;
+}
+
+function decide(event: unknown, rules?: Rules) {
+  const path = rules?.path ?? process.env.ALERT_SORTER_CONFIG;
   if (!path) throw new RunError('ALERT_SORTER_CONFIG is required');
   if (!isObject(event) || typeof event.id !== 'string' || !event.id.trim())
     throw new RunError('missing EventBridge id');
@@ -73,14 +78,14 @@ function decide(event: unknown) {
     component: item.component,
     condition: item.condition,
     outcome: record.detail.state === 'cleared' ? 'cleared' : (item.firing?.outcome ?? 'informational'),
-    ...(record.seen.source === 'cloudwatch' && alarmDelivery(record.detail)),
+    ...(record.seen.source === 'cloudwatch' && alarmDelivery(record.detail, rules?.index)),
   };
   return { decision, registry, record };
 }
 
 export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
-  return async (event: unknown) => {
-    const { decision, registry, record } = decide(event);
+  return async (event: unknown, rules?: Rules) => {
+    const { decision, registry, record } = decide(event, rules);
     const { delivery } = decision;
     let delivery_result: Receipt | undefined;
     if (deliver && (delivery === 'telegram_page' || delivery === 'telegram_silent')) {
@@ -99,7 +104,7 @@ export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
       }
     }
     const result = { ...decision, ...(delivery_result && { delivery_result }) };
-    console.log(JSON.stringify(result));
+    console.log(JSON.stringify({ ...result, rules_from: rules?.rules_from }));
     return result;
   };
 }
