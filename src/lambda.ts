@@ -12,7 +12,6 @@ function eventRecord(event: Json): AlertRecord | undefined {
     return event['detail-type'] === 'CloudWatch Alarm State Change' ? alarmChange(detail) : undefined;
   if (source !== undefined && (!text(source).trim() || text(source).startsWith('aws.'))) return undefined;
   if (!isObject(detail.runtime) && !text(detail.alert_class).trim() && !text(detail.source).trim()) return undefined;
-  if (!text(detail.severity).trim() && detail.state !== 'cleared') return undefined;
   return logRecord(event);
 }
 

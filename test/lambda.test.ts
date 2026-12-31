@@ -81,6 +81,16 @@ test('a replay keeps the hourly alert id and routes the watched unit without log
   assert.equal(unknown.outcome, 'fix-alert');
 });
 
+test('missing, blank or non-string severity produces a fix-alert decision instead of rejecting the event', async (t) => {
+  const { lines } = setup(t);
+  for (const severity of [undefined, ' ', 1]) {
+    const event = JSON.parse(JSON.stringify({ ...alert, detail: { ...alert.detail, severity } }));
+    const decision = await handler(event);
+    assert.equal(decision.outcome, 'fix-alert');
+    assert.equal(lines.shift(), JSON.stringify(decision));
+  }
+});
+
 test('only ALARM fires and each change keeps its history id even when the bus time differs', async (t) => {
   const { registry, lines } = setup(t);
   const path = join(registry, 'history.json');
