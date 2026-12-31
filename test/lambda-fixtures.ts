@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isObject } from '../src/log.ts';
 
 export const alert = {
   id: 'event-1',
@@ -42,4 +43,13 @@ export function writeConfig(registry: string) {
     }),
   );
   return path;
+}
+
+/** An index as nousergon-lib's component_registry writes it. */
+export function sendIndex(kinds: Record<string, unknown>) {
+  const entries = Object.entries(kinds).map(([name, entry]) => [
+    name,
+    isObject(entry) ? { component_id: 'job', ...entry } : entry,
+  ]);
+  return { schema_version: 1, kinds: Object.fromEntries(entries), muted_topics: { alerts: 'alerts-muted' } };
 }

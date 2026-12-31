@@ -7,7 +7,7 @@ import { createDelivery, type Receipt } from '../src/alarm-delivery.ts';
 import { readAlarms } from '../src/alarms.ts';
 import { createHandler, handler } from '../src/lambda.ts';
 import { RunError, readRecords } from '../src/log.ts';
-import { alarm, alert, timestamp, writeConfig } from './lambda-fixtures.ts';
+import { alarm, alert, sendIndex, timestamp, writeConfig } from './lambda-fixtures.ts';
 
 function setup(t: TestContext) {
   const registry = mkdtempSync(join(tmpdir(), 'sorter-'));
@@ -86,7 +86,7 @@ test('only ALARM can page and retries log one decision with the hourly history i
     const seen = readAlarms(path, 0, Date.parse(alert.time))[0]?.seen;
     const detail = { ...alarm.detail, state: { ...alarm.detail.state, value } };
     for (const [send, delivery] of Object.entries(routes)) {
-      writeFileSync(index, JSON.stringify({ version: 1, kinds: { late: { send } } }));
+      writeFileSync(index, JSON.stringify(sendIndex({ late: { send } })));
       const expected = {
         run_id: alarm.id,
         source: seen?.source,
@@ -122,14 +122,14 @@ test('missing or malformed routes cannot look like deliberate suppression or hid
   await check('unreadable_send_index');
   writeFileSync(index, '{private');
   await check('invalid_send_index');
-  writeFileSync(index, JSON.stringify({ version: 2, kinds: {} }));
+  writeFileSync(index, JSON.stringify({ ...sendIndex({}), schema_version: 2 }));
   await check('unsupported_send_index_version');
-  writeFileSync(index, JSON.stringify({ version: 1, kinds: [] }));
+  writeFileSync(index, JSON.stringify({ ...sendIndex({}), kinds: [] }));
   await check('invalid_send_index');
-  writeFileSync(index, JSON.stringify({ version: 1, kinds: {} }));
+  writeFileSync(index, JSON.stringify(sendIndex({})));
   await check('missing_alert_class');
   for (const entry of [null, {}, { send: 'private' }, { send: ['page'] }]) {
-    writeFileSync(index, JSON.stringify({ version: 1, kinds: { other: entry } }));
+    writeFileSync(index, JSON.stringify(sendIndex({ other: entry })));
     await check('invalid_send_entry');
   }
 });
@@ -175,7 +175,7 @@ function deliverySetup(t: TestContext, send: Parameters<typeof createDelivery>[0
   const index = join(registry, 'send.json');
   process.env.ALERT_SORTER_SEND_INDEX = index;
   function route(send: string) {
-    writeFileSync(index, JSON.stringify({ version: 1, kinds: { late: { send } } }));
+    writeFileSync(index, JSON.stringify(sendIndex({ late: { send } })));
   }
   const receipts = new Map<string, Receipt | 'pending'>();
   const store: Parameters<typeof createDelivery>[1] = {
