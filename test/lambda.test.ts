@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { createDelivery, type Receipt } from '../src/alarm-delivery.ts';
 import { readAlarms } from '../src/alarms.ts';
-import { handler } from '../src/lambda.ts';
+import { createHandler, handler } from '../src/lambda.ts';
 import { RunError, readRecords } from '../src/log.ts';
 import { alarm, alert, timestamp, writeConfig } from './lambda-fixtures.ts';
 
@@ -163,4 +164,100 @@ test('invalid events and missing or unreadable settings fail without exposing in
   delete process.env.ALERT_SORTER_CONFIG;
   await assert.rejects(handler(alert), /ALERT_SORTER_CONFIG/);
   assert.deepEqual(lines, []);
+});
+
+function deliverySetup(t: TestContext, send: Parameters<typeof createDelivery>[0]) {
+  const { registry, lines } = setup(t);
+  writeFileSync(
+    join(registry, 'job.yaml'),
+    'component_id: job\nalerts:\n  - {name: late, wait_until: 2025-12-30, reason: maintenance}\n  - name: late\n    action: Check the queue\n',
+  );
+  const index = join(registry, 'send.json');
+  process.env.ALERT_SORTER_SEND_INDEX = index;
+  function route(send: string) {
+    writeFileSync(index, JSON.stringify({ version: 1, kinds: { late: { send } } }));
+  }
+  const receipts = new Map<string, Receipt | 'pending'>();
+  const store: Parameters<typeof createDelivery>[1] = {
+    async claim(key) {
+      const previous = receipts.get(key);
+      if (previous) return previous === 'pending' ? 'unknown' : previous;
+      receipts.set(key, 'pending');
+      return 'new';
+    },
+    async settle(key, result) {
+      assert.equal(receipts.get(key), 'pending');
+      receipts.set(key, result);
+    },
+  };
+  return { route, receipts, store, lines, handle: createHandler(createDelivery(send, store)) };
+}
+
+test('only a page opening buzzes and a replay reuses its receipt across runs', async (t) => {
+  const calls: [string, boolean][] = [];
+  const { route, receipts, lines, handle } = deliverySetup(t, async (message, silent) => {
+    calls.push([message, silent]);
+    return { ok: true, result: 'private' };
+  });
+  await handle(alarm);
+  route('stored');
+  await handle(alarm);
+  assert.equal(receipts.size, 0);
+  route('page');
+  const [opened, overlapping] = await Promise.all([handle(alarm), handle({ ...alarm, id: 'overlap' })]);
+  assert.equal(overlapping.delivery_result, 'unknown');
+  const replay = await handle({ ...alarm, id: 'retry' });
+  assert.equal(opened.delivery_result, 'accepted');
+  assert.deepEqual(replay, { ...opened, run_id: 'retry' });
+  assert.equal(receipts.get(JSON.stringify([opened.source, opened.source_id])), 'accepted');
+  assert.equal(lines.at(-1), JSON.stringify(replay));
+  await handle({ ...alarm, detail: { ...alarm.detail, state: { value: 'OK', timestamp: alert.time } } });
+  route('silent');
+  await handle({ ...alarm, detail: { ...alarm.detail, state: { value: 'ALARM', timestamp: '2026-01-01T01:01:00Z' } } });
+  assert.deepEqual(calls, [
+    ['job: late opened\nCheck the queue', false],
+    ['job: late cleared\nCheck the queue', true],
+    ['job: late opened\nCheck the queue', true],
+  ]);
+  assert.doesNotMatch(lines.join(''), /private|Check the queue/);
+});
+
+test('rejection and lost answers stay visible without leaking or retrying', async (t) => {
+  let calls = 0;
+  const { route, receipts, lines, handle } = deliverySetup(t, async () => {
+    if (++calls === 1) return { ok: false, description: 'private rejection' };
+    throw new DOMException('private timeout', 'TimeoutError');
+  });
+  route('page');
+  for (const [timestamp, result] of [
+    [alarm.detail.state.timestamp, 'rejected'],
+    [alert.time, 'unknown'],
+  ] as const) {
+    const event = { ...alarm, detail: { ...alarm.detail, state: { value: 'ALARM', timestamp } } };
+    for (const id of ['first', 'retry']) {
+      const decision = await handle({ ...event, id });
+      assert.equal(decision.delivery_result, result);
+      assert.equal(lines.shift(), JSON.stringify(decision));
+      assert.doesNotMatch(JSON.stringify(decision), /private/);
+    }
+  }
+  assert.deepEqual([...receipts.values()], ['rejected', 'unknown']);
+  assert.equal(calls, 2);
+});
+
+test('a lost settlement logs unknown and leaves the claim blocking retries', async (t) => {
+  let calls = 0;
+  const { route, store, lines, handle } = deliverySetup(t, async () => {
+    calls++;
+    return { ok: true };
+  });
+  route('page');
+  t.mock.method(store, 'settle', async () => {
+    throw new Error('private store failure');
+  });
+  await assert.rejects(handle(alarm), { message: 'could not record alarm delivery' });
+  const retry = await handle(alarm);
+  assert.equal(retry.delivery_result, 'unknown');
+  assert.deepEqual(lines, [JSON.stringify(retry), JSON.stringify(retry)]);
+  assert.equal(calls, 1);
 });
