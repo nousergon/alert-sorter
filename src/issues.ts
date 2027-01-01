@@ -2,7 +2,7 @@ import { ALARM_WITHOUT_ROW } from './alarms.ts';
 import { CHECK_CONDITIONS, isSettled, raisedByCheck } from './checks.ts';
 import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
-import type { Units } from './units.ts';
+import { UNIT_FAILED, UNREADABLE_UNIT_LOG, type Units } from './units.ts';
 
 export interface IssueConfig {
   /** `owner/name` of the repository that gets the issues; the components' repositories have the same owner. */
@@ -187,6 +187,7 @@ export async function fileIssues(
   const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
+  if (doubts.has(UNREADABLE_UNIT_LOG)) doubts.add(UNIT_FAILED);
   for (const [key, { number, open, state, body }] of known) {
     if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {

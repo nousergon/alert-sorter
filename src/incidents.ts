@@ -89,7 +89,7 @@ function alertOf(row: Json): Json {
 }
 
 /** With no sender, the sorter gives it to `fix-alert`. */
-const fault = (path: string, now: number, condition: string, body: string): AlertRecord => ({
+export const fault = (path: string, now: number, condition: string, body: string): AlertRecord => ({
   at: now,
   detail: {
     alert_class: condition,

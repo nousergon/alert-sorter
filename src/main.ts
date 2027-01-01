@@ -7,7 +7,7 @@ import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
-import { type RowAddition, readRegistry, rowsOf, unreached } from './registry.ts';
+import { type RowAddition, readRegistry, rowsOf, runtimeKey, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
 import { readUnits } from './units.ts';
 
@@ -32,7 +32,7 @@ interface Config {
   incidents?: string;
   /** The cloud alarms and their history for the window, in one JSON file. Left out: not read. */
   alarms?: string;
-  /** Journal events for issues, from one filter-log-events export. */
+  /** Journal events for service failures and issue text, from one filter-log-events export. */
   units?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;
@@ -186,8 +186,25 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...checks.clears,
     ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
-  const { firings, informational, observed, unmatched } = sortAlerts(read, registry, sortingRules(config, now));
-  const units = config.units ? readUnits(config.units) : undefined;
+  const rules = sortingRules(config, now);
+  const units = config.units ? readUnits(config.units, now - quiet, now) : undefined;
+  let sorted = sortAlerts(read, registry, rules);
+  if (units?.alerts.length) {
+    // Only faults still open after all clears can stand in for a unit failure.
+    const open = new Set(sorted.firings.filter((f) => f.clearedAt === undefined).map((f) => f.component));
+    const extra = units.alerts.filter(({ detail }) => {
+      const key = runtimeKey(detail);
+      if (!key) return true; // an unreadable log always needs its own alert
+      const matches = rowsOf(registry, key);
+      return !open.has(matches.length === 1 && matches[0] ? matches[0].id : key);
+    });
+    if (extra.length) {
+      read.push(...tagged('units', extra));
+      read.sort((a, b) => a.at - b.at);
+      sorted = sortAlerts(read, registry, rules);
+    }
+  }
+  const { firings, informational, observed, unmatched } = sorted;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
   const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
@@ -196,7 +213,7 @@ export async function run(config: Config, now: number): Promise<Json> {
         settled: checks.settled,
         runId,
         call: github(),
-        ...(units && { units }),
+        ...(units && { units: units.log }),
       })
     : { steps: [], live: new Map<string, string>() };
   const events = eventRows(observed);
@@ -205,7 +222,8 @@ export async function run(config: Config, now: number): Promise<Json> {
   const window = {
     run_id: runId,
     run_at: new Date(now).toISOString(),
-    window_start: new Date(now - quiet).toISOString(),
+    // The loader has one quiet cutoff for all sources. Defer quiet closes until the copy is complete.
+    window_start: new Date(units?.readable === false ? 0 : now - quiet).toISOString(),
     clears: clearRows(observed),
   };
   if (config.catalog) writeCatalog(config.catalog, window, events, faults);
