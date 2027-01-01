@@ -30,8 +30,8 @@ export function readUnits(path: string, from: number, now: number) {
       if (file.nextToken || file.NextToken) readable = false;
       for (const event of file.events) {
         const entry = parseEntry(event);
-        if (entry) entries.push(entry);
-        else readable = false;
+        if (!entry) readable = false;
+        else if (entry.unit) entries.push(entry);
       }
     }
   } catch {
@@ -70,6 +70,15 @@ function failuresIn(entries: Entry[], from: number, now: number): AlertRecord[] 
   return alerts;
 }
 
+// Journal JSON uses byte arrays for binary values and null for oversized ones.
+function journalValue(value: unknown): boolean {
+  return (
+    typeof value === 'string' ||
+    value === null ||
+    (Array.isArray(value) && value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255))
+  );
+}
+
 function parseEntry(event: unknown): Entry | undefined {
   if (!isObject(event) || typeof event.timestamp !== 'number') return;
   const at = event.timestamp;
@@ -83,18 +92,21 @@ function parseEntry(event: unknown): Entry | undefined {
   if (!isObject(entry) || !isObject(entry.body)) return;
   const body = entry.body;
   const fromUnit = !('UNIT' in body);
-  const unit = text(fromUnit ? body._SYSTEMD_UNIT : body.UNIT);
+  const name = fromUnit ? body._SYSTEMD_UNIT : body.UNIT;
+  const unit = text(name);
   const run = 'INVOCATION_ID' in body ? body.INVOCATION_ID : body._SYSTEMD_INVOCATION_ID;
-  if (!unit || /[\s/]/.test(unit) || typeof body.MESSAGE !== 'string') return;
-  if ('MESSAGE_ID' in body && !/^[0-9a-f]{32}$/i.test(text(body.MESSAGE_ID))) return;
-  if (run !== undefined && typeof run !== 'string') return;
+  const failed = text(body.MESSAGE_ID).toLowerCase() === FAILED;
+  if ((failed || name !== undefined) && (!unit || /[\s/]/.test(unit))) return;
+  // Repeated fields are arrays of journal values.
+  const message = body.MESSAGE;
+  if (!journalValue(message) && !(Array.isArray(message) && message.every(journalValue))) return;
   return {
     at,
     unit,
     fromUnit,
     run: text(run),
-    message: body.MESSAGE,
-    failed: text(body.MESSAGE_ID).toLowerCase() === FAILED,
+    message: text(message),
+    failed,
   };
 }
 

@@ -58,6 +58,27 @@ test('a template keeps systemd messages alongside output from only the instance 
   assert.deepEqual(units(west), ['west jammed', 'west stopped']);
 });
 
+test('kernel lines, binary messages and repeated fields cannot hide a service failure', (t) => {
+  const UNIT = 'mill.service';
+  const service = { _SYSTEMD_UNIT: UNIT, _SYSTEMD_INVOCATION_ID: 'one' };
+  const events = [
+    event(1, { MESSAGE: 'kernel line' }),
+    event(2, { ...service, MESSAGE: [0, 255] }),
+    event(2, { ...service, MESSAGE: ['first', [0], null] }),
+    event(3, { ...service, MESSAGE: null }),
+    event(4, { ...service, MESSAGE: 'jammed', MESSAGE_ID: 'application' }),
+    event(5, { ...service, MESSAGE: 'ambiguous', _SYSTEMD_INVOCATION_ID: ['one', 'two'] }),
+    event(6, { UNIT, INVOCATION_ID: 'one', MESSAGE_ID: failed, MESSAGE: 'failed' }),
+    event(7, { UNIT, INVOCATION_ID: ['two', 'three'], MESSAGE_ID: [], MESSAGE: 'other' }),
+  ];
+  const { alerts, log } = readUnits(file(t, { events }), 0, 7);
+  assert.deepEqual(
+    alerts.map(({ at, detail }) => [at, detail.alert_class]),
+    [[6, 'unit_failed']],
+  );
+  assert.deepEqual(log(UNIT), ['jammed', 'failed']);
+});
+
 test('a damaged or partial export cannot pass as a quiet service or supply a partial count', (t) => {
   const run = { _SYSTEMD_UNIT: 'kiln.service', _SYSTEMD_INVOCATION_ID: 'one', MESSAGE_ID: failed, MESSAGE: 'too hot' };
   const path = file(t, { events: [] });
@@ -71,9 +92,10 @@ test('a damaged or partial export cannot pass as a quiet service or supply a par
     event(-1, run),
     event(1.5, run),
     event(1, { ...run, _SYSTEMD_UNIT: 'bad name.service' }),
-    event(1, { ...run, MESSAGE_ID: failed.slice(1) }),
-    event(1, { ...run, MESSAGE_ID: [] }),
-    event(2, { ...run, MESSAGE: [65] }),
+    event(1, { MESSAGE_ID: failed, MESSAGE: 'failed without a unit' }),
+    event(2, { ...run, MESSAGE: [256] }),
+    event(2, { ...run, MESSAGE: [{}] }),
+    event(2, { ...run, MESSAGE: {} }),
   ]) {
     writeFileSync(path, JSON.stringify({ events: [event(1, run), bad] }));
     assert.deepEqual(read(), ['unreadable unit log']);
