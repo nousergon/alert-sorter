@@ -161,15 +161,20 @@ function alarmOwnership(names: string[], now: number) {
   ]);
 }
 
-/** A service that fails this often within the window needs a repair, even when its last run was good. */
+/** A service that fails this often within the window needs more than one good run to count as repaired. */
 const REPEATED = 3;
 
-/** A clear for each failed service whose own check has a good result from after the failure: a later run worked. */
+/**
+ * A clear for each failed service whose own check has a good result from after the failure: a later run worked.
+ * After repeated failures, that result must also come later than the failures lasted.
+ */
 function recovered(failures: readonly AlertRecord[], good: ReadonlyMap<string, number>, registry: Registry) {
   return failures.flatMap(({ at, detail }) => {
     const rows = rowsOf(registry, runtimeKey(detail));
     const worked = rows.length === 1 && rows[0] ? good.get(rows[0].id) : undefined;
-    if (worked === undefined || worked <= at || Number(detail.failures) >= REPEATED) return [];
+    if (worked === undefined || worked <= at) return [];
+    // Without a first failure the comparison is false, so the fault stays open.
+    if (Number(detail.failures) >= REPEATED && !(worked - at > at - Number(detail.first_failed_at))) return [];
     return [{ at: worked, detail: { ...detail, state: 'cleared' } }];
   });
 }
