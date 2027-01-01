@@ -127,5 +127,5 @@ test('partial settings or an empty parameter enable delivery or expose its name'
   await assert.rejects(telegram(), RunError);
   process.env.CHAT_ID_PARAM = 'private';
   values.private = '  ';
-  await assert.rejects(telegram(), { constructor: RunError, message: 'empty delivery parameter' });
+  await assert.rejects(telegram(), { constructor: RunError, message: 'empty parameter' });
 });

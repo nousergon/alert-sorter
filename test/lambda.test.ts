@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { createDelivery, type Receipt } from '../src/alarm-delivery.ts';
 import { readAlarms } from '../src/alarms.ts';
 import { createHandler, handler } from '../src/lambda.ts';
