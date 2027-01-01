@@ -9,7 +9,7 @@ import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { type RowAddition, readRegistry, rowsOf, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
-import { readUnits } from './units.ts';
+import { readUnits, UNIT_FAILED } from './units.ts';
 
 const HOUR = 3600_000;
 
@@ -202,7 +202,7 @@ export async function run(config: Config, now: number): Promise<Json> {
         at,
         detail: {
           runtime: { systemd_unit: unit },
-          alert_class: 'unit_failed',
+          alert_class: UNIT_FAILED,
           identity_key: unit,
           severity: 'error',
           severity_raw: 'error',

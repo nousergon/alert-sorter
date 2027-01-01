@@ -153,7 +153,7 @@ test('two alerts that a sender gave no identity are both kept, with their messag
 });
 
 /** A tracker in memory. `at` is the end of the log; GitHub's clock is a little later. */
-function tracker(units?: Units) {
+function tracker(source?: Units | string) {
   const comments: unknown[] = [];
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
@@ -183,11 +183,13 @@ function tracker(units?: Units) {
   ) => {
     at = hour * HOUR;
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
-    const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
+    const quiet = 24 * HOUR;
+    const window = records.filter((record) => record.at > at - quiet && record.at <= at);
     const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
+    const units = typeof source === 'string' ? readUnits(source, at - quiet, at) : source;
     const { steps } = await fileIssues(firings, config, {
       now: at,
-      quiet: 24 * HOUR,
+      quiet,
       settled: new Set(settled),
       call,
       runId: 'test',
@@ -212,9 +214,9 @@ test('the issue quotes only the failed invocation of the service behind the time
     { ...service, MESSAGE: 'too late' },
   ].map((body, timestamp) => ({ timestamp, message: JSON.stringify({ body }) }));
   writeFileSync(path, JSON.stringify({ events }));
-  const { issues, visit } = tracker(readUnits(path));
-  await visit(1, [fired(0, 'good')], { labels: ['alert', 'ready'] });
-  assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
+  const { issues, visit } = tracker(path);
+  await visit(25, [fired(24 * HOUR, 'good')], issueLabels);
+  assert.deepEqual(issues[0]?.labels, issueLabels.labels);
   assert.match(
     String(issues[0]?.body),
     /## Alert text.*## Log of the failed run\n\n~~~text\n\| gear stuck\n\| stopped\n~~~/s,
@@ -673,6 +675,25 @@ test('a service instance without a row of its own has no owner', async (t) => {
   await run(config, now);
   const [job] = items();
   assert.deepEqual([job.component, job.alerts[0].instance], ['jobs', 'job@x.service']);
+});
+
+test('a missing or partial unit log closes a service issue as quiet', async (t) => {
+  const { config, fail, now } = serviceRun(t);
+  const hour = now / HOUR;
+  fail('good.service');
+  const { visit, issues } = tracker(config.units);
+  const service = fired(now - HOUR, 'good', { alert_class: 'unit_failed', identity_key: 'good.service' });
+  await visit(hour, [service, fired(now, 'bad')]);
+  rmSync(config.units);
+  assert.deepEqual(await visit(hour + 25, []), [
+    ['held', 1],
+    ['closed', 2],
+  ]);
+  assert.equal(issues[0]?.state, 'open');
+  writeFileSync(config.units, JSON.stringify({ events: [], nextToken: 'more' }));
+  assert.deepEqual(await visit(hour + 26, []), [['held', 1]]);
+  writeFileSync(config.units, JSON.stringify({ events: [] }));
+  assert.deepEqual(await visit(hour + 27, []), [['closed', 1]]);
 });
 
 test('a missing unit log stops the run', async (t) => {

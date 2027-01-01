@@ -83,21 +83,21 @@ alerts:
 
 The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to read them, for a dry run) and to read the files of each repository in `served_repos`. Those have the same owner as the tracker. Issues quote alert text and the log may hold private text, so the tracker must be a private repository.
 
-With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
+With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run in the whole file, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
 
 One component and condition has one issue:
 
-| Step        | When                                                                                                                         |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                        |
-| `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over         |
-| `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, has a result in time that no longer raises it    |
-| `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
-| `reopened`  | It fired again after its issue was closed                                                                                    |
-| `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                               |
-| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which                 |
-| `capped`    | This run already filed `max_new` issues; the most severe go first                                                            |
-| `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again                      |
+| Step        | When                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                     |
+| `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over      |
+| `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, has a result in time that no longer raises it |
+| `held`      | An unreadable or unplaced alert may match, a check lacks a result, or a `unit_failed` issue lacks a complete unit log     |
+| `reopened`  | It fired again after its issue was closed                                                                                 |
+| `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                            |
+| `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which              |
+| `capped`    | This run already filed `max_new` issues; the most severe go first                                                         |
+| `failed`    | GitHub refused a call. The other issues still get theirs, the run exits 1, and the next run tries again                   |
 
 - `person_labels` is an optional list of labels for a person, empty by default. A new issue with a missing log gets only the first of `labels` and the labels in `person_labels`. Keep labels that start a program out of both the first position and `person_labels`.
 - Otherwise all `labels` go on each new issue. The first one is how the next run finds it, so give it a label that nothing else uses and never take it off.

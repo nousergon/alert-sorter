@@ -2,7 +2,7 @@ import { ALARM_WITHOUT_ROW } from './alarms.ts';
 import { CHECK_CONDITIONS, isSettled, raisedByCheck } from './checks.ts';
 import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
-import type { Units } from './units.ts';
+import { UNIT_FAILED, type Units } from './units.ts';
 
 export interface IssueConfig {
   /** `owner/name` of the repository that gets the issues; the components' repositories have the same owner. */
@@ -188,6 +188,8 @@ export async function fileIssues(
     await attempt(state.component, state.condition, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
+      if (state.condition === UNIT_FAILED && !units?.available)
+        return { action: 'held', number, reason: 'the unit log was missing or incomplete' };
       // A result that is missing says nothing, and the alert log doesn't cover it.
       if (
         (CHECK_CONDITIONS.includes(state.condition) || state.checks) &&
