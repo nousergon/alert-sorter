@@ -320,6 +320,35 @@ test('a failure that a later run repaired opens an issue', async (t) => {
   assert.equal(items().length, 5);
 });
 
+test('an issue stays open for a failure that a later run repaired', async () => {
+  const { visit, comments } = tracker();
+  const failure = { alert_class: 'unit_failed' };
+  const log = [fired(HOUR, 'good', failure)];
+  assert.deepEqual(await visit(1, log), [['filed', 1]]);
+  log.push(fired(2 * HOUR, 'good', { ...failure, state: 'cleared' }));
+  assert.deepEqual(await visit(3, log), [['closed', 1]]);
+  assert.deepEqual(comments, [
+    "Closed: the service's own check was good again at 1970-01-01T02:00:00.000Z, after the failure.",
+  ]);
+  assert.deepEqual(await visit(3, log), []);
+  log.push(fired(3.05 * HOUR, 'good', failure));
+  assert.deepEqual(await visit(4, log), [['reopened', 1]]);
+  assert.deepEqual(await visit(4, log.slice(0, 2)), []); // An older recovery cannot settle the new failure.
+  log.push(fired(5 * HOUR, 'good', { ...failure, state: 'cleared' }));
+  assert.deepEqual(await visit(5, log), []);
+});
+
+test('a service that failed three times loses its issue', async () => {
+  const { visit, issues } = tracker();
+  const failure = { alert_class: 'unit_failed', failures: 3 };
+  const log = [fired(HOUR, 'good', failure)];
+  assert.deepEqual(await visit(1, log), [['filed', 1]]);
+  const other = { alert_class: 'unit_failed', identity_key: 'job-2' };
+  log.push(fired(HOUR, 'good', other), fired(2 * HOUR, 'good', { ...other, state: 'cleared' }));
+  assert.deepEqual(await visit(3, log), []);
+  assert.equal(issues[0]?.state, 'open');
+});
+
 test('a cleared alert hides a service failure while an open alert gets a duplicate', async (t) => {
   const { config, now, time, fail, items } = serviceRun(t, row('good'), row('bad'));
   const records = [fired(now, 'good'), fired(now, 'good', { state: 'cleared' }), fired(now, 'bad')];
