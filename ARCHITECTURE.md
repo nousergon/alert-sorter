@@ -2,21 +2,22 @@
 
 One row per module. A new module adds its row.
 
-| Module               | The one thing it owns                                                                           |
-| -------------------- | ----------------------------------------------------------------------------------------------- |
-| `src/main.ts`        | One run: read the settings, sort, file, write the report, log one line, exit 1 on failure       |
-| `src/log.ts`         | Reading alert records from the log folder                                                       |
-| `src/units.ts`       | Matching service output to the newest failed systemd invocation in the journal                  |
-| `src/checks.ts`      | Turning a bad or overdue check result into an alert record                                      |
-| `src/incidents.ts`   | Turning each incident that is not closed, or a list that can't be trusted, into an alert record |
-| `src/registry.ts`    | Which component sent a record                                                                   |
-| `src/alarms.ts`      | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
-| `src/crucible.ts`    | Turning each Crucible alert record seen in the window into an alert record                      |
-| `src/catalog.ts`     | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
-| `src/sort.ts`        | The rules that give each alert one outcome, and what the report gets                            |
-| `src/issues.ts`      | One GitHub issue for each component and condition whose fix can be drafted                      |
-| `src/snapshot.ts`    | Loading one S3 rules snapshot into temporary files for each event                               |
-| `scripts/package.sh` | Building the reproducible event handler zip with its production dependencies                    |
+| Module                      | The one thing it owns                                                                           |
+| --------------------------- | ----------------------------------------------------------------------------------------------- |
+| `src/main.ts`               | One run: read the settings, sort, file, write the report, log one line, exit 1 on failure       |
+| `src/log.ts`                | Reading alert records from the log folder                                                       |
+| `src/units.ts`              | Matching service output to the newest failed systemd invocation in the journal                  |
+| `src/checks.ts`             | Turning a bad or overdue check result into an alert record                                      |
+| `src/incidents.ts`          | Turning each incident that is not closed, or a list that can't be trusted, into an alert record |
+| `src/registry.ts`           | Which component sent a record                                                                   |
+| `src/alarms.ts`             | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
+| `src/crucible.ts`           | Turning each Crucible alert record seen in the window into an alert record                      |
+| `src/catalog.ts`            | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
+| `src/sort.ts`               | The rules that give each alert one outcome, and what the report gets                            |
+| `src/issues.ts`             | One GitHub issue for each component and condition whose fix can be drafted                      |
+| `src/write-event-inputs.ts` | Writing the config, registry YAML and send index as one version-1 snapshot to stdout            |
+| `src/snapshot.ts`           | Loading one S3 rules snapshot into temporary files for each event                               |
+| `scripts/package.sh`        | Building the reproducible event handler zip with its production dependencies                    |
 
 ## What it leaves to others
 
