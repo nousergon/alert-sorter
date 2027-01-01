@@ -17,6 +17,7 @@ One row per module. A new module adds its row.
 | `src/issues.ts`             | One GitHub issue for each component and condition whose fix can be drafted                      |
 | `src/write-event-inputs.ts` | Writing the config, registry YAML and send index as one version-1 snapshot to stdout            |
 | `src/snapshot.ts`           | Loading one S3 rules snapshot into temporary files for each event                               |
+| `src/parameter.ts`          | Reading one secret setting from the parameter store                                             |
 | `src/telegram.ts`           | Sending Telegram messages with Parameter Store settings and keeping S3 receipts                 |
 | `scripts/package.sh`        | Building the reproducible event handler zip with its production dependencies                    |
 

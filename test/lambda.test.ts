@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { createDelivery, type Receipt } from '../src/alarm-delivery.ts';
 import { readAlarms } from '../src/alarms.ts';
 import { createHandler, handler } from '../src/lambda.ts';
@@ -375,4 +376,27 @@ test('a failed acknowledgement leaks its destination or changes the decision', a
     await check(destination, 'failed');
   }
   assert.equal(post.mock.callCount(), 4);
+});
+
+test('the key of the silence check stands in the settings or in the log', async (t) => {
+  const { lines } = probeSetup(t);
+  process.env.ALERT_SORTER_HEALTH_PING_URL = 'https://example.invalid/{key}/sorter';
+  t.after(() => delete process.env.ALERT_SORTER_HEALTH_PING_KEY_PARAM);
+  const read = t.mock.method(SSMClient.prototype, 'send', async () => ({ Parameter: { Value: 'secret' } }));
+  const post = t.mock.method(globalThis, 'fetch', async (_url: URL) => new Response());
+  const ping = async () => {
+    await handler(probe);
+    return lines.splice(0).at(-1);
+  };
+  const said = (health_ping: string) => JSON.stringify({ run_id: probe.id, health_ping });
+
+  assert.equal(await ping(), said('invalid_config')); // no parameter is named
+  process.env.ALERT_SORTER_HEALTH_PING_KEY_PARAM = 'name';
+  assert.equal(await ping(), said('accepted'));
+  assert.equal(String(post.mock.calls[0]?.arguments[0]), 'https://example.invalid/secret/sorter');
+  read.mock.mockImplementation(async () => {
+    throw new Error('secret');
+  });
+  assert.equal(await ping(), said('failed'));
+  assert.equal(post.mock.callCount(), 1);
 });

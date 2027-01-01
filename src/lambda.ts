@@ -3,6 +3,7 @@ import type { createDelivery, Receipt } from './alarm-delivery.ts';
 import { alarmChange } from './alarms.ts';
 import { type AlertRecord, isObject, type Json, logRecord, RunError, text } from './log.ts';
 import { parseConfig, sortingRules } from './main.ts';
+import { readParameter } from './parameter.ts';
 import { readRegistry, rowsOf, runtimeKey } from './registry.ts';
 import { registryRule, sortAlerts } from './sort.ts';
 
@@ -83,10 +84,14 @@ function decide(event: unknown, rules?: Rules) {
   return { decision, registry, record };
 }
 
-async function healthPing(value: string) {
-  const url = URL.parse(value);
+/** A `{key}` in the address stands for the secret that ALERT_SORTER_HEALTH_PING_KEY_PARAM names. */
+async function healthPing(value: string, param = process.env.ALERT_SORTER_HEALTH_PING_KEY_PARAM) {
+  const keyed = value.includes('{key}');
+  if (keyed && !param?.trim()) return 'invalid_config';
+  let url = URL.parse(value);
   if (url?.protocol !== 'https:' || url.username || url.password) return 'invalid_config';
   try {
+    if (keyed && param) url = new URL(value.replace('{key}', encodeURIComponent(await readParameter(param))));
     const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000) });
     return response.ok ? 'accepted' : 'failed';
   } catch {
