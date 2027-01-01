@@ -23,6 +23,8 @@ One row per module. A new module adds its row.
 
 With an alarm file, the hourly run checks every alarm name against the registry, even when actions are off. `alarms_without_row` lists the sorted names with zero or several matches in the report and gives their count in the log. The sorter raises one `alarm_without_row` warning until every alarm has one match, then sends a clear.
 
+With issue filing configured, the sorter raises one `repair_refused` warning in the same run. Each line names a refused component, condition and reason. Capped and held issues do not count. When there are no refusals, the sorter sends a clear unless an unreadable record, unit export or repository tree could have hidden a refusal. In that case it holds the warning issue and defers quiet catalog closes.
+
 ## What it leaves to others
 
 - The caller copies the alert log, the check results, the incident list, Crucible's alert records and the registry to local folders, for example with `aws s3 sync`, and writes the cloud alarms to a file with the `aws` command. So the hourly run needs no cloud library and no cloud credentials.
