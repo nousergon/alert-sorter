@@ -6,28 +6,36 @@ interface Receipts {
   settle(key: string, result: Receipt): Promise<void>;
 }
 
-interface Decision {
+type Decision = {
   source: string;
   source_id: string;
   component: string;
   condition: string;
-  state: 'opened' | 'cleared';
-  action: string;
   delivery: 'telegram_page' | 'telegram_silent';
+} & ({ state: 'opened' | 'cleared'; action: string } | { body: string; severity: string });
+
+function message(decision: Decision) {
+  const { component, condition } = decision;
+  if ('action' in decision) return `${component}: ${condition} ${decision.state}\n${decision.action}`;
+  const { body, severity } = decision;
+  const value = body.trim() ? body : `${component}: ${condition} ${severity}`;
+  const limit = 4000;
+  const characters = Array.from(value);
+  return characters.length > limit ? `${characters.slice(0, limit - 1).join('')}…` : value;
 }
 
 type Send = (text: string, silent: boolean) => Promise<{ ok: boolean }>;
 
 export function createDelivery(send: Send, receipts: Receipts) {
   return async (decision: Decision): Promise<Receipt> => {
-    const { source, source_id, component, condition, state, action, delivery } = decision;
+    const { source, source_id, delivery } = decision;
     const key = JSON.stringify([source, source_id]);
     const claim = await receipts.claim(key);
     if (claim !== 'new') return claim === 'accepted' || claim === 'rejected' ? claim : 'unknown';
 
     let result: Receipt = 'unknown';
     try {
-      const { ok } = await send(`${component}: ${condition} ${state}\n${action}`, delivery === 'telegram_silent');
+      const { ok } = await send(message(decision), delivery === 'telegram_silent');
       if (ok === true) result = 'accepted';
       if (ok === false) result = 'rejected';
     } catch {

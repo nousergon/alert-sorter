@@ -175,8 +175,8 @@ function deliverySetup(t: TestContext, send: Parameters<typeof createDelivery>[0
   );
   const index = join(registry, 'send.json');
   process.env.ALERT_SORTER_SEND_INDEX = index;
-  function route(send: string) {
-    writeFileSync(index, JSON.stringify(sendIndex({ late: { send } })));
+  function route(send: string, name = 'late') {
+    writeFileSync(index, JSON.stringify(sendIndex({ [name]: { send } })));
   }
   const receipts = new Map<string, Receipt | 'pending'>();
   const store: Parameters<typeof createDelivery>[1] = {
@@ -193,6 +193,70 @@ function deliverySetup(t: TestContext, send: Parameters<typeof createDelivery>[0
   };
   return { route, receipts, store, lines, handle: createHandler(createDelivery(send, store)) };
 }
+
+const handedOver = { ...alert.detail, handed_over: true };
+
+test('an alert that was handed over reaches nobody', async (t) => {
+  const calls: [string, boolean][] = [];
+  const { route, lines, handle } = deliverySetup(t, async (message, silent) => {
+    calls.push([message, silent]);
+    return { ok: true };
+  });
+  route('page', handedOver.alert_class);
+  const event = { ...alert, detail: { ...handedOver, body: '<private> & body' } };
+  const [first, overlap] = await Promise.all([handle(event), handle(event)]);
+  assert.equal(first.delivery_result, 'accepted');
+  assert.equal(overlap.delivery_result, 'unknown');
+  assert.deepEqual(await handle(event), first);
+  await handle({ ...alert, id: 'cleared', detail: { ...handedOver, state: 'cleared', body: 'recovered' } });
+  route('silent');
+  const body = '😀'.repeat(3999);
+  await handle({
+    ...alert,
+    id: 'silent',
+    detail: { ...handedOver, alert_class: '', source: 'late', body: `${body}ab` },
+  });
+  assert.deepEqual(calls, [
+    [event.detail.body, false],
+    ['recovered', true],
+    [`${body}…`, true],
+  ]);
+  assert.doesNotMatch(lines.join(''), /private|😀/);
+});
+
+test('a handed-over alert without a row is lost', async (t) => {
+  const calls: [string, boolean][] = [];
+  const { route, lines, handle } = deliverySetup(t, async (message, silent) => {
+    calls.push([message, silent]);
+    return { ok: true };
+  });
+  for (const id of ['unreadable_send_index', 'missing_alert_class', 'invalid_send_entry']) {
+    if (id === 'missing_alert_class') route('stored');
+    if (id === 'invalid_send_entry') route('private', handedOver.alert_class);
+    const severity = id === 'invalid_send_entry' ? 'private' : 'error';
+    const decision = await handle({
+      ...alert,
+      id,
+      detail: { ...handedOver, runtime: { component_id: 'job' }, body: '', severity },
+    });
+    assert.equal(decision.delivery, 'telegram_page');
+    assert.equal(JSON.parse(lines.shift() ?? '').delivery_rule, id);
+    const expected = severity === 'private' ? 'unknown' : 'error';
+    assert.deepEqual(calls.splice(0), [[`job: failed ${expected}`, false]]);
+  }
+});
+
+test('an alert that its sender sent goes out twice', async (t) => {
+  const { route, receipts, handle } = deliverySetup(t, async () => ({ ok: true }));
+  route('page', handedOver.alert_class);
+  for (const handed_over of [undefined, false, 'true', 1, null]) {
+    const decision = await handle({ ...alert, detail: { ...alert.detail, handed_over } });
+    assert.equal(decision.delivery, undefined);
+  }
+  route('stored', handedOver.alert_class);
+  assert.equal((await handle({ ...alert, detail: handedOver })).delivery, 'none');
+  assert.equal(receipts.size, 0);
+});
 
 test('only a page opening buzzes and a replay reuses its receipt across runs', async (t) => {
   const calls: [string, boolean][] = [];
