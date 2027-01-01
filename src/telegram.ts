@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 import { createDelivery, type Receipt } from './alarm-delivery.ts';
 import { eventTime, isObject, RunError } from './log.ts';
+import { readParameter } from './parameter.ts';
 
 async function receipts(Bucket: string, prefix: string) {
   const { GetObjectCommand, PutObjectCommand, S3Client } = await import('@aws-sdk/client-s3');
@@ -57,17 +58,9 @@ export async function telegram() {
   if (!bot?.trim() || !chat?.trim() || (thread !== undefined && !thread.trim()) || !bucket || !prefix)
     throw new RunError('invalid delivery settings');
 
-  const { GetParameterCommand, SSMClient } = await import('@aws-sdk/client-ssm');
-  const client = new SSMClient();
-  async function parameter(Name: string) {
-    const { Parameter } = await client.send(new GetParameterCommand({ Name, WithDecryption: true }));
-    const value = Parameter?.Value?.trim();
-    if (!value) throw new RunError('empty delivery parameter');
-    return value;
-  }
-  const token = await parameter(bot);
-  const chat_id = await parameter(chat);
-  const topic = thread ? await parameter(thread) : undefined;
+  const token = await readParameter(bot);
+  const chat_id = await readParameter(chat);
+  const topic = thread ? await readParameter(thread) : undefined;
   const message_thread_id = topic === undefined ? undefined : Number(topic);
   if (topic !== undefined && (!/^[1-9]\d*$/.test(topic) || !Number.isSafeInteger(message_thread_id)))
     throw new RunError('invalid delivery thread');
