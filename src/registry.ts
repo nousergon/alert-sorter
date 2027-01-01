@@ -176,14 +176,17 @@ const plain = (key: string): string =>
     .toLowerCase()
     .replaceAll('_', '-')}`;
 
+const instance = /^(systemd_unit=[^@]+@)(.+)(\.service)$/;
+
 /**
  * The rows of a runtime resource: the one resolver every source goes through. A systemd instance without a row of its
- * own has its template's; otherwise a row is found by the plain form of the name (see `plain`).
+ * own tries its template, then the plain form of the full name and finally the job name.
  */
 export const rowsOf = (registry: Registry, key: string): readonly Component[] =>
   registry.get(key) ??
-  registry.get(key.replace(/^(systemd_unit=[^@]+@).+(\.service)$/, '$1$2')) ??
+  registry.get(key.replace(instance, '$1$3')) ??
   (key ? registry.get(plain(key)) : undefined) ??
+  (key ? registry.get(plain(key.replace(instance, '$2'))) : undefined) ??
   [];
 
 /** The runtime resource that sent a record, as a registry key, or "" when it names none. */
