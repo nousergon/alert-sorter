@@ -300,16 +300,23 @@ test('a cleared alert hides a service failure while an open alert gets a duplica
   );
 });
 
-test('a service instance without a row of its own has no owner', async (t) => {
-  const { config, now, fail, items } = serviceRun(t, row('jobs', { origin: 'systemd:job@.service' }));
-  fail('job@x.service', 'absent.service');
+test('a job of a shared template has no owner', async (t) => {
+  const { config, now, fail, items } = serviceRun(t, row('backup'));
+  fail('job@backup.service');
+  await run(config, now);
+  assert.deepEqual(items(), [['backup', 'unit_failed', 'fix']]);
+});
+
+test("an instance leaves its template's row", async (t) => {
+  const { config, now, fail, items } = serviceRun(t, row('jobs', { origin: 'systemd:job@.service' }), row('backup'));
+  fail('job@backup.service', 'absent.service');
   await run(config, now);
   assert.deepEqual(items(), [
     ['jobs', 'unit_failed', 'fix'],
     ['systemd_unit=absent.service', 'unit_failed', 'fix-alert'],
   ]);
   const event = JSON.parse(readFileSync(join(config.catalog, 'events.ndjson'), 'utf8').split('\n')[0] ?? '');
-  assert.equal(event.source_id, `unit_failed:job@x.service@${new Date(now - HOUR).toISOString()}`);
+  assert.equal(event.source_id, `unit_failed:job@backup.service@${new Date(now - HOUR).toISOString()}`);
   assert.equal(event.severity, 'error');
 });
 
