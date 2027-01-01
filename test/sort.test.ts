@@ -579,6 +579,62 @@ test('a failing timer and its own failing check make one issue', async () => {
   ]);
 });
 
+const failedCheck = (hour: number, more: Json = {}) =>
+  fired(hour * HOUR, 'good', { alert_class: 'check_failed', identity_key: 'good', ...more });
+const alarm = (hour: number, more: Json = {}) => fired(hour * HOUR, 'good', { alert_class: 'alarm', ...more });
+
+test('one failed run opens two issues', async () => {
+  const { issues, visit } = tracker();
+  const log = [failedCheck(1), alarm(1)];
+  // A fault that got no issue holds nothing back.
+  assert.deepEqual(await visit(2, log, { max_new: 0 }), [
+    ['capped', undefined],
+    ['capped', undefined],
+  ]);
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [
+    ['filed', undefined],
+    ['held', undefined],
+  ]);
+  assert.deepEqual(await visit(2, log), [
+    ['filed', 1],
+    ['held', 1],
+  ]);
+  // The open issue also covers a worse fault, which is handled before its own.
+  assert.deepEqual(await visit(3, [failedCheck(1), alarm(2, { severity: 'critical' })]), [['held', 1]]);
+  assert.equal(issues.length, 1);
+});
+
+test('a closed first issue hides the second fault', async () => {
+  const { issues, visit } = tracker();
+  await visit(2, [failedCheck(1), alarm(1)]);
+  // The first issue is still open, but its fault is gone.
+  assert.deepEqual(await visit(3, [alarm(2)]), [['filed', 2]]);
+  for (const issue of issues) Object.assign(issue, { state: 'closed', closed_at: new Date(4 * HOUR).toISOString() });
+  assert.deepEqual(await visit(6, [alarm(5), failedCheck(5)]), [
+    ['reopened', 2],
+    ['held', 2],
+  ]);
+});
+
+test('two alarms without a service share one issue', async () => {
+  const { visit } = tracker();
+  const runtime = { component_id: 'good' };
+  const registry = indexRegistry([row('good', { origin: 'manual' })]);
+  assert.deepEqual(await visit(2, [failedCheck(1, { runtime }), alarm(1, { runtime })], {}, registry), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
+});
+
+test('a finding hides the failure of its service', async () => {
+  const finding = failedCheck(1, { severity: 'warning', severity_raw: 'warning' });
+  for (const severity of ['error', 'warning'])
+    assert.deepEqual(await tracker().visit(2, [finding, alarm(1, { severity })]), [
+      ['filed', 1],
+      ['filed', 2],
+    ]);
+});
+
 test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
   const { issues, visit } = tracker();
   const flood = [fired(1, 'good', { severity: 'warning' }), fired(1, 'bad', { severity: 'critical' })];
@@ -707,9 +763,10 @@ test('a code fault and a credit limit in one check go to different outcomes', ()
 
 test("a condition's issue closes when that condition is gone while the check still fails for another", async () => {
   const { visit } = tracker();
+  const registry = indexRegistry([row('good', { origin: 'manual' })]); // a service would share one issue
   const run = async (hour: number, ranAt: number, ...conditions: string[]) => {
     const { alerts, settled } = probeResult(hour * HOUR)(ranAt * HOUR, ...conditions);
-    return visit(hour, alerts, {}, undefined, [...settled]);
+    return visit(hour, alerts, {}, registry, [...settled]);
   };
   assert.deepEqual(await run(2, 1, 'agent_failed', 'rate_limited'), [
     ['filed', 1],

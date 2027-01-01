@@ -92,7 +92,7 @@ The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to rea
 
 With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run in the full export, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
 
-One component and condition has one issue:
+One component and condition has one issue. When several conditions of one component with a systemd service are open, the first one's issue holds the others back from being filed or reopened, for as long as its own alert is open too. Issues that are already open stay. A finding (only warnings, raised by a check) is no failed service: it is never held back this way and holds nothing back.
 
 | Step        | When                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -100,6 +100,7 @@ One component and condition has one issue:
 | `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over         |
 | `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, has a result in time that no longer raises it    |
 | `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
+| `held`      | It would be filed or reopened, but another open issue covers its service: the reason names that issue                        |
 | `reopened`  | It fired again after its issue was closed                                                                                    |
 | `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                               |
 | `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which                 |
