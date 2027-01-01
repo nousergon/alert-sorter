@@ -17,7 +17,7 @@ An alert is open until its sender clears it, or until it has been quiet for `qui
 
 With Telegram configured, the event handler sends an alert log message only when its detail has `handed_over: true`. The sender handles deduplication and cooldown before handing it over. The handler looks up `alert_class` or, if absent, `source` in the alarm send index. A `page` buzzes unless the alert is cleared. A `silent` entry always sends quietly and only `stored` suppresses delivery. If the index or entry is missing or invalid, the handler pages and logs the reason in `delivery_rule`.
 
-The message is the plain-text `body`, or the component, condition and severity for a blank body. A shortened message ends in `…` within 4,000 characters. As for alarms, a receipt keyed by source and event ID prevents a second send. A claim without an answer stays `unknown`.
+The message is the `body`, or the component, condition and severity for a blank body. A shortened message ends in `…` within 4,000 characters. The handler passes `parse_mode` to Telegram only for `HTML` or `Markdown`. If Telegram returns HTTP 400 for a formatted message, the handler retries once as plain text under the same receipt. Alarms always use plain text. A receipt keyed by source and event ID prevents a replay from sending again. A claim without an answer stays `unknown`.
 
 ## Use
 

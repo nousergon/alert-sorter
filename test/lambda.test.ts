@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { type PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { createDelivery, type Receipt } from '../src/alarm-delivery.ts';
 import { readAlarms } from '../src/alarms.ts';
 import { createHandler, handler } from '../src/lambda.ts';
 import { RunError, readRecords } from '../src/log.ts';
+import { telegram } from '../src/telegram.ts';
 import { alarm, alert, sendIndex, timestamp, writeConfig } from './lambda-fixtures.ts';
 
 function setup(t: TestContext) {
@@ -195,6 +197,70 @@ function deliverySetup(t: TestContext, send: Parameters<typeof createDelivery>[0
 }
 
 const handedOver = { ...alert.detail, handed_over: true };
+
+async function telegramSetup(t: TestContext) {
+  const previous = process.env;
+  process.env = { ...previous, BOT_TOKEN_PARAM: 'bot', CHAT_ID_PARAM: 'chat', ALERT_SORTER_RECEIPTS: 'bucket/prefix' };
+  delete process.env.THREAD_ID_PARAM;
+  t.after(() => {
+    process.env = previous;
+  });
+  const { registry } = setup(t);
+  const index = join(registry, 'send.json');
+  process.env.ALERT_SORTER_SEND_INDEX = index;
+  writeFileSync(index, JSON.stringify(sendIndex({ failed: { send: 'silent' }, late: { send: 'page' } })));
+  t.mock.method(SSMClient.prototype, 'send', async () => ({ Parameter: { Value: 'private' } }));
+  const writes: (Receipt | null)[] = [];
+  t.mock.method(S3Client.prototype, 'send', async ({ input }: PutObjectCommand) => {
+    writes.push(JSON.parse(String(input.Body)).result);
+  });
+  const post = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const requests = () => post.mock.calls.map(({ arguments: [, init] }) => JSON.parse(String(init?.body)));
+  return { handle: createHandler(await telegram()), post, requests, writes };
+}
+
+test('a handed-over alert shows its markup', async (t) => {
+  const { handle, requests } = await telegramSetup(t);
+  const body = '<b>one &amp; two</b>';
+  await handle({ ...alert, detail: { ...handedOver, body, parse_mode: 'HTML' } });
+  assert.equal(requests()[0].text, body);
+  assert.equal(requests()[0].parse_mode, 'HTML');
+});
+
+test('a text that Telegram refuses is lost', async (t) => {
+  const { handle, post, requests, writes } = await telegramSetup(t);
+  post.mock.mockImplementationOnce(async () => new Response(null, { status: 400 }));
+  const body = '*unfinished';
+  await handle({ ...alert, detail: { ...handedOver, body, parse_mode: 'Markdown' } });
+  const plain = { chat_id: 'private', text: body, disable_notification: true };
+  assert.deepEqual(requests(), [{ ...plain, parse_mode: 'Markdown' }, plain]);
+  assert.deepEqual(writes, [null, 'accepted']);
+});
+
+test('an alarm is read as HTML', async (t) => {
+  const { handle, requests } = await telegramSetup(t);
+  await handle({ ...alarm, detail: { ...alarm.detail, parse_mode: 'HTML' } });
+  assert.equal('parse_mode' in requests()[0], false);
+});
+
+test('an unsupported mode causes a plain text rejection to be retried', async (t) => {
+  const { handle, post, requests } = await telegramSetup(t);
+  post.mock.mockImplementationOnce(async () => new Response(null, { status: 400 }));
+  const result = await handle({ ...alert, detail: { ...handedOver, parse_mode: 'MarkdownV2' } });
+  assert.equal(result.delivery_result, 'rejected');
+  assert.equal(requests().length, 1);
+  assert.equal('parse_mode' in requests()[0], false);
+});
+
+test('a timeout sends a formatted alert twice', async (t) => {
+  const { handle, post } = await telegramSetup(t);
+  post.mock.mockImplementationOnce(async () => {
+    throw new DOMException('timeout', 'TimeoutError');
+  });
+  const result = await handle({ ...alert, detail: { ...handedOver, parse_mode: 'HTML' } });
+  assert.equal(result.delivery_result, 'unknown');
+  assert.equal(post.mock.callCount(), 1);
+});
 
 test('an alert that was handed over reaches nobody', async (t) => {
   const calls: [string, boolean][] = [];
