@@ -1,13 +1,13 @@
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { readAlarms } from './alarms.ts';
+import { ALARM_WITHOUT_ROW, readAlarmSnapshot } from './alarms.ts';
 import { clearRows, eventRows, faultRows, tagged, undelivered, writeCatalog } from './catalog.ts';
 import { readChecks } from './checks.ts';
 import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
-import { type RowAddition, readRegistry, unreached } from './registry.ts';
+import { type RowAddition, readRegistry, rowsOf, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
 import { readUnits } from './units.ts';
 
@@ -140,6 +140,18 @@ export function sortingRules(config: Config, now: number): Rules {
   };
 }
 
+function alarmOwnership(names: string[], now: number) {
+  const detail = {
+    runtime: { component_id: 'alert-sorter' },
+    alert_class: ALARM_WITHOUT_ROW,
+    identity_key: ALARM_WITHOUT_ROW,
+  };
+  if (!names.length) return [{ at: now, detail: { ...detail, state: 'cleared' } }];
+  return tagged('checks', [
+    { at: now, detail: { ...detail, severity: 'warning', severity_raw: 'warning', body: names.join('\n') } },
+  ]);
+}
+
 export async function run(config: Config, now: number): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
@@ -157,13 +169,18 @@ export async function run(config: Config, now: number): Promise<Json> {
   const incidents = config.incidents
     ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
     : { alerts: [], open: undefined, clears: [] };
-  const alarms = config.alarms ? readAlarms(config.alarms, now - quiet, now) : [];
+  const alarms = config.alarms ? readAlarmSnapshot(config.alarms, now - quiet, now) : undefined;
+  const withoutRow = alarms?.names
+    .filter((name) => !name.trim() || rowsOf(registry, `cloudwatch_alarm=${name}`).length !== 1)
+    .map((name) => (name.trim() ? name : 'unnamed'))
+    .sort();
   const crucible = config.crucible ? readCrucible(config.crucible, now - quiet, now) : [];
   const read = [
     ...tagged('alert log', records),
     ...tagged('checks', checks.alerts),
     ...tagged('incidents', incidents.alerts),
-    ...alarms,
+    ...(alarms?.records ?? []),
+    ...(withoutRow ? alarmOwnership(withoutRow, now) : []),
     ...crucible,
     // A clear has no event of its own: it only ends the episode it comes after.
     ...checks.clears,
@@ -201,7 +218,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     records: records.length,
     unreadable,
     checks: checks.alerts.length,
-    ...(config.alarms && { alarm_records: alarms.length }),
+    ...(alarms && { alarm_records: alarms.records.length, alarms_without_row: withoutRow?.length }),
     ...(config.crucible && { crucible_records: crucible.length }),
     // null: the list could not be read, which is not the same as no incident.
     ...(config.incidents && { incident_records: incidents.open ?? null }),
@@ -234,7 +251,8 @@ export async function run(config: Config, now: number): Promise<Json> {
     dry_run: config.issues?.dry_run ?? true,
     issues: Object.fromEntries([...Map.groupBy(steps, ({ action }) => action)].map(([a, all]) => [a, all.length])),
   };
-  writeFileSync(`${config.report}.new`, `${JSON.stringify({ ...summary, items: conditions, steps })}\n`);
+  const report = { ...summary, alarms_without_row: withoutRow, items: conditions, steps };
+  writeFileSync(`${config.report}.new`, `${JSON.stringify(report)}\n`);
   renameSync(`${config.report}.new`, config.report);
   return summary;
 }

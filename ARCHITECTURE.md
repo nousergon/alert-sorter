@@ -10,21 +10,26 @@ One row per module. A new module adds its row.
 | `src/checks.ts`             | Turning a bad or overdue check result into an alert record                                      |
 | `src/incidents.ts`          | Turning each incident that is not closed, or a list that can't be trusted, into an alert record |
 | `src/registry.ts`           | Which component sent a record                                                                   |
-| `src/alarms.ts`             | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
+| `src/alarms.ts`             | Reading the cloud alarm inventory and turning changes and ongoing alarms into alert records     |
 | `src/crucible.ts`           | Turning each Crucible alert record seen in the window into an alert record                      |
 | `src/catalog.ts`            | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `src/sort.ts`               | The rules that give each alert one outcome, and what the report gets                            |
 | `src/issues.ts`             | One GitHub issue for each component and condition whose fix can be drafted                      |
 | `src/write-event-inputs.ts` | Writing the config, registry YAML and send index as one version-1 snapshot to stdout            |
 | `src/snapshot.ts`           | Loading one S3 rules snapshot into temporary files for each event                               |
+| `src/telegram.ts`           | Sending Telegram messages with Parameter Store settings and keeping S3 receipts                 |
 | `scripts/package.sh`        | Building the reproducible event handler zip with its production dependencies                    |
+
+With an alarm file, the hourly run checks every alarm name against the registry, even when actions are off. `alarms_without_row` lists the sorted names with zero or several matches in the report and gives their count in the log. The sorter raises one `alarm_without_row` warning until every alarm has one match, then sends a clear.
 
 ## What it leaves to others
 
 - The caller copies the alert log, the check results, the incident list, Crucible's alert records and the registry to local folders, for example with `aws s3 sync`, and writes the cloud alarms to a file with the `aws` command. So the hourly run needs no cloud library and no cloud credentials.
 - The caller loads the catalog rows into PostgreSQL under its own credential, with the loader that owns the tables (`nousergon_lib.alerts_catalog` in nousergon-lib). So this program needs no database library and never holds that credential.
 
-It keeps no state of its own: an issue's hidden comment holds which alert it is for and when that last fired. The catalog's fault table records each fault's episodes too, but the run does not read them back yet.
+The event handler reserves each delivery with an S3 conditional write (`If-None-Match: *`). An unsettled claim counts as unknown because Telegram may have received the message.
+
+For the hourly run, an issue's hidden comment holds which alert it is for and when that last fired. The catalog's fault table records each fault's episodes too, but the run does not read them back yet.
 
 ## Why it files the issues itself
 

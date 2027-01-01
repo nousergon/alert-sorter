@@ -1,8 +1,9 @@
 import { mkdtempDisposableSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handler as decide } from './lambda.ts';
+import { createHandler as eventHandler } from './lambda.ts';
 import { eventTime, isObject, RunError } from './log.ts';
+import { telegram } from './telegram.ts';
 
 export const registryFilename = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.yaml$/;
 
@@ -34,6 +35,7 @@ function parseSnapshot(source: string) {
 }
 
 export function createHandler(fetch = fetchSnapshot) {
+  let delivery: ReturnType<typeof telegram> | undefined;
   return async (event: unknown) => {
     let step = 'snapshot';
     try {
@@ -48,6 +50,12 @@ export function createHandler(fetch = fetchSnapshot) {
       const index = join(registry, 'send.json');
       writeFileSync(path, JSON.stringify({ ...config, registry }));
       writeFileSync(index, JSON.stringify(send_index));
+      step = 'delivery';
+      delivery ??= telegram().catch((error) => {
+        delivery = undefined;
+        throw error;
+      });
+      const decide = eventHandler(await delivery);
       step = 'decision';
       const result = await decide(event, { path, index, rules_from: generated_utc });
       step = 'files';

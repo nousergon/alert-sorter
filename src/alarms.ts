@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { type AlertRecord, eventTime, isObject, type Json, lostRecord, RunError, text } from './log.ts';
 
+export const ALARM_WITHOUT_ROW = 'alarm_without_row';
+
 /** The cloud's word for each alarm state, as an alert. Only ALARM is a fault: no data is not a failure by itself. */
 const STATES: Record<string, { state: string | null; severity: string }> = {
   ALARM: { state: 'opened', severity: 'error' },
@@ -16,6 +18,11 @@ const ACTION_WINDOW = 10 * 60_000;
  * DescribeAlarmHistory (`AlarmHistoryItems`, of the types StateUpdate and Action) for the same window.
  */
 export function readAlarms(path: string, from: number, now: number): AlertRecord[] {
+  return readAlarmSnapshot(path, from, now).records;
+}
+
+/** The inventory includes quiet alarms that have no record in the window. */
+export function readAlarmSnapshot(path: string, from: number, now: number) {
   let file: unknown;
   try {
     file = JSON.parse(readFileSync(path, 'utf8'));
@@ -25,7 +32,8 @@ export function readAlarms(path: string, from: number, now: number): AlertRecord
   const lists = isObject(file) ? [file.MetricAlarms, file.CompositeAlarms ?? [], file.AlarmHistoryItems] : [];
   if (!lists.every(Array.isArray)) throw new RunError('the alarm file is no readable alarm list and history');
   const [metric, composite, history] = lists as unknown[][];
-  const alarms = [...(metric ?? []), ...(composite ?? [])].filter(isObject);
+  const inventory = [...(metric ?? []), ...(composite ?? [])];
+  const alarms = inventory.filter(isObject);
   // An empty copy looks like good news.
   if (alarms.length === 0) throw new RunError('the alarm file holds no alarm');
   const items = (history ?? []).filter(isObject);
@@ -49,7 +57,10 @@ export function readAlarms(path: string, from: number, now: number): AlertRecord
     const name = text(alarm.AlarmName);
     return [alarmRecord(name, 'ALARM', text(alarm.StateReason), now, Number.isNaN(changed) ? now : changed, null)];
   });
-  return [...changes, ...firing].sort((a, b) => a.at - b.at);
+  return {
+    names: inventory.map((alarm) => (isObject(alarm) ? text(alarm.AlarmName) : '')),
+    records: [...changes, ...firing].sort((a, b) => a.at - b.at),
+  };
 }
 
 /** The bus may deliver a change later than it happened. Only the history tells us about delivery to SNS. */

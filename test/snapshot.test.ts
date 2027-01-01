@@ -4,6 +4,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
+import { S3Client } from '@aws-sdk/client-s3';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { handler } from '../src/lambda.ts';
 import { RunError } from '../src/log.ts';
 import { createHandler } from '../src/snapshot.ts';
@@ -20,6 +22,10 @@ function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'rules-'));
   const previous = process.env;
   process.env = { ...previous, TMPDIR: root, ALERT_SORTER_SNAPSHOT_BUCKET: 'bucket', ALERT_SORTER_SNAPSHOT_KEY: 'key' };
+  delete process.env.BOT_TOKEN_PARAM;
+  delete process.env.CHAT_ID_PARAM;
+  delete process.env.THREAD_ID_PARAM;
+  delete process.env.ALERT_SORTER_RECEIPTS;
   t.after(() => {
     process.env = previous;
     rmSync(root, { recursive: true, force: true });
@@ -40,6 +46,9 @@ function setup(t: TestContext) {
 
 test('the packaged writer emits a snapshot the event handler cannot use', async (t) => {
   const { root, path, index, snapshot, start, lines, clean } = setup(t);
+  const request = t.mock.method(globalThis, 'fetch', async () => new Response());
+  const parameters = t.mock.method(SSMClient.prototype, 'send', async () => ({}));
+  const storage = t.mock.method(S3Client.prototype, 'send', async () => ({}));
   const rules_from = snapshot.generated_utc;
   assert.match(rules_from, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
   assert.ok(Date.parse(rules_from) >= start && Date.parse(rules_from) <= Date.now());
@@ -66,6 +75,7 @@ test('the packaged writer emits a snapshot the event handler cannot use', async 
     lines.map((line) => JSON.parse(line)),
     expected.map((decision) => ({ ...decision, rules_from })),
   );
+  for (const call of [request, parameters, storage]) assert.equal(call.mock.callCount(), 0);
   clean();
 });
 
@@ -178,4 +188,50 @@ test('one event sees the files of another', async (t) => {
     ['telegram_silent', 'telegram_page'],
   );
   clean();
+});
+
+function configured(t: TestContext) {
+  const { snapshot, lines } = setup(t);
+  Object.assign(process.env, { BOT_TOKEN_PARAM: 'bot', CHAT_ID_PARAM: 'chat', ALERT_SORTER_RECEIPTS: 'bucket/prefix' });
+  const parameters = t.mock.method(SSMClient.prototype, 'send', async () => ({ Parameter: { Value: 'private' } }));
+  const handle = createHandler(async () => JSON.stringify(snapshot));
+  return { handle, lines, parameters };
+}
+
+test('a failed parameter read leaks its error or disables delivery for later events', async (t) => {
+  const { handle, lines, parameters } = configured(t);
+  parameters.mock.mockImplementationOnce(async () => {
+    throw new Error('private parameter');
+  });
+  t.mock.method(S3Client.prototype, 'send', async () => ({}));
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  await assert.rejects(handle(alarm), { constructor: RunError, message: 'delivery: Error' });
+  assert.deepEqual(lines, []);
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal((await handle(alarm)).delivery_result, 'accepted');
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test('a token or Telegram answer leaks when delivery fails', async (t) => {
+  const { handle, lines, parameters } = configured(t);
+  const writes: string[] = [];
+  t.mock.method(S3Client.prototype, 'send', async ({ input }: { input: { Body: string } }) => {
+    writes.push(input.Body);
+  });
+  let attempt = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (++attempt === 1) return new Response('private rejection', { status: 401 });
+    if (attempt === 2) throw new DOMException('private-token', 'TimeoutError');
+    return new Response('private broken body');
+  });
+  for (const [i, expected] of ['rejected', 'unknown', 'unknown'].entries()) {
+    const state = { value: 'ALARM', timestamp: new Date(i * 1000 + Date.parse(alarm.time)).toISOString() };
+    const result = await handle({ ...alarm, detail: { ...alarm.detail, state } });
+    assert.equal(result.delivery_result, expected);
+    assert.equal(JSON.parse(lines[i] ?? '').delivery_result, expected);
+    assert.equal(JSON.parse(writes.at(-1) ?? '').result, expected);
+  }
+  assert.equal(parameters.mock.callCount(), 2);
+  assert.equal(attempt, 3);
+  assert.doesNotMatch([...lines, ...writes].join(''), /private/);
 });
