@@ -83,6 +83,17 @@ function decide(event: unknown, rules?: Rules) {
   return { decision, registry, record };
 }
 
+async function healthPing(value: string) {
+  const url = URL.parse(value);
+  if (url?.protocol !== 'https:' || url.username || url.password) return 'invalid_config';
+  try {
+    const response = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2000) });
+    return response.ok ? 'accepted' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
 export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
   return async (event: unknown, rules?: Rules) => {
     const { decision, registry, record } = decide(event, rules);
@@ -105,6 +116,23 @@ export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
     }
     const result = { ...decision, ...(delivery_result && { delivery_result }) };
     console.log(JSON.stringify({ ...result, rules_from: rules?.rules_from }));
+    const url = process.env.ALERT_SORTER_HEALTH_PING_URL;
+    const { detail } = record;
+    if (
+      url !== undefined &&
+      decision.outcome === 'informational' &&
+      isObject(event) &&
+      event.source === 'alert-sorter.probe' &&
+      isObject(detail.runtime) &&
+      detail.runtime.component_id === 'alert-sorter-health-probe' &&
+      detail.alert_class === 'sorter_health_probe' &&
+      detail.severity === 'info'
+    ) {
+      // For alert events logRecord takes at from eventTime(event.time).
+      const age = Date.now() - record.at;
+      if (age >= 0 && age <= 60_000)
+        console.log(JSON.stringify({ run_id: decision.run_id, health_ping: await healthPing(url) }));
+    }
     return result;
   };
 }
