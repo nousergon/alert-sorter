@@ -261,3 +261,118 @@ test('a lost settlement logs unknown and leaves the claim blocking retries', asy
   assert.deepEqual(lines, [JSON.stringify(retry), JSON.stringify(retry)]);
   assert.equal(calls, 1);
 });
+
+const probe = {
+  ...alert,
+  source: 'alert-sorter.probe',
+  time: '2026-01-01T00:00:00Z',
+  detail: {
+    ...alert.detail,
+    runtime: { component_id: 'alert-sorter-health-probe' },
+    alert_class: 'sorter_health_probe',
+    severity: 'info',
+    severity_raw: 'info',
+  },
+};
+const probeDecision = {
+  run_id: probe.id,
+  source: 'alert log',
+  source_id: probe.id,
+  component: `component_id=${probe.detail.runtime.component_id}`,
+  condition: probe.detail.alert_class,
+  outcome: 'informational',
+};
+const destination = 'https://example.invalid/private';
+
+function probeSetup(t: TestContext) {
+  const context = setup(t);
+  const previous = process.env.ALERT_SORTER_HEALTH_PING_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ALERT_SORTER_HEALTH_PING_URL;
+    else process.env.ALERT_SORTER_HEALTH_PING_URL = previous;
+  });
+  process.env.ALERT_SORTER_HEALTH_PING_URL = destination;
+  t.mock.method(Date, 'now', () => Date.parse(probe.time));
+  return context;
+}
+
+test('a probe acknowledges before the sorter decides', async (t) => {
+  const { lines } = probeSetup(t);
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const post = t.mock.method(globalThis, 'fetch', async () => {
+    lines.push('POST');
+    return new Response(null, { status: 204 });
+  });
+  const result = await handler({ ...probe, time: '2025-12-31T23:59:00Z' });
+  assert.deepEqual(result, probeDecision);
+  assert.deepEqual(lines, [
+    JSON.stringify(result),
+    'POST',
+    JSON.stringify({ run_id: probe.id, health_ping: 'accepted' }),
+  ]);
+  assert.equal(post.mock.callCount(), 1);
+  const [url, options] = post.mock.calls[0]?.arguments ?? [];
+  assert.equal(String(url), destination);
+  assert.deepEqual(timeout.mock.calls[0]?.arguments, [2000]);
+  assert.deepEqual(options, { method: 'POST', redirect: 'error', signal: timeout.mock.calls[0]?.result });
+});
+
+test('ordinary traffic or a replay keeps the sorter looking healthy', async (t) => {
+  const { path, lines } = probeSetup(t);
+  const post = t.mock.method(globalThis, 'fetch', async () => new Response());
+  for (const event of [
+    alert,
+    alarm,
+    { ...probe, source: 'other' },
+    { ...probe, time: '2025-12-31T23:58:59.999Z' },
+    { ...probe, time: '2026-01-01T00:00:00.001Z' },
+    ...[
+      { runtime: { component_id: 'other' } },
+      { alert_class: 'other' },
+      { severity: 'INFO' },
+      { severity: 'error' },
+      { severity_raw: undefined },
+      { state: 'cleared' },
+    ].map((change) => ({ ...probe, detail: { ...probe.detail, ...change } })),
+  ]) {
+    const decision = await handler(event);
+    assert.deepEqual(lines.splice(0), [JSON.stringify(decision)]);
+  }
+  for (const time of [undefined, 'invalid']) await assert.rejects(handler({ ...probe, time }), /EventBridge/);
+  process.env.ALERT_SORTER_CONFIG = join(path, 'missing');
+  await assert.rejects(handler(probe), /could not classify/);
+  process.env.ALERT_SORTER_CONFIG = path;
+  delete process.env.ALERT_SORTER_HEALTH_PING_URL;
+  const decision = await handler(probe);
+  assert.deepEqual(decision, probeDecision);
+  assert.deepEqual(lines, [JSON.stringify(decision)]);
+  assert.equal(post.mock.callCount(), 0);
+});
+
+test('a failed acknowledgement leaks its destination or changes the decision', async (t) => {
+  const { lines } = probeSetup(t);
+  const post = t.mock.method(globalThis, 'fetch', async () => new Response('private', { status: 503 }));
+  async function check(url: string, health_ping: string) {
+    process.env.ALERT_SORTER_HEALTH_PING_URL = url;
+    assert.deepEqual(await handler(probe), probeDecision);
+    assert.deepEqual(lines.splice(0), [
+      JSON.stringify(probeDecision),
+      JSON.stringify({ run_id: probe.id, health_ping }),
+    ]);
+  }
+  for (const url of [' ', 'private', 'http://example.invalid', 'https://user:private@example.invalid'])
+    await check(url, 'invalid_config');
+  assert.equal(post.mock.callCount(), 0);
+  await check(destination, 'failed');
+  for (const error of [
+    new TypeError('private redirect'),
+    new DOMException('private', 'TimeoutError'),
+    new TypeError('private network'),
+  ]) {
+    post.mock.mockImplementationOnce(async () => {
+      throw error;
+    });
+    await check(destination, 'failed');
+  }
+  assert.equal(post.mock.callCount(), 4);
+});
