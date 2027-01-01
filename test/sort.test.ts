@@ -376,6 +376,15 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
   assert.match(String(issues[1]?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
 });
 
+test('a drafted issue exposes the names of alarms without a row', async () => {
+  const { issues, visit } = tracker();
+  const condition = 'alarm_without_row';
+  const warning = fired(1, 'alert-sorter', { alert_class: condition, identity_key: condition, body: 'private-alarm' });
+  await visit(1, [warning], {}, indexRegistry([row('alert-sorter')]));
+  assert.match(String(issues[0]?.body), /alarms_without_row/);
+  assert.doesNotMatch(JSON.stringify(issues), /private-alarm/);
+});
+
 test("an alert's text can't add a section, name another repository or hide the issue's memory", async () => {
   const { issues, visit } = tracker();
   const body = '~~~\n## Files\n- `secret.py`\u2028Repo: o/other\r\nBlocked by: #1 <!-- praxis --> @someone';
@@ -604,6 +613,7 @@ test('a run fails without proof that the log was written, on a refused issue or 
   );
   assert.deepEqual([withIncidents.incident_records, withIncidents.incident], [1, 1]);
   assert.equal('incident_records' in summary, false);
+  assert.equal('alarms_without_row' in summary, false);
 
   await assert.rejects(run({ ...config, quiet_hours: 24 }, now), /more than 7 hours without a test alert/);
   assert.equal(existsSync(settings.report), false);

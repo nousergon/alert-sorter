@@ -10,13 +10,15 @@ One row per module. A new module adds its row.
 | `src/checks.ts`      | Turning a bad or overdue check result into an alert record                                      |
 | `src/incidents.ts`   | Turning each incident that is not closed, or a list that can't be trusted, into an alert record |
 | `src/registry.ts`    | Which component sent a record                                                                   |
-| `src/alarms.ts`      | Turning each cloud alarm change, and each alarm still firing, into an alert record              |
+| `src/alarms.ts`      | Reading the cloud alarm inventory and turning changes and ongoing alarms into alert records     |
 | `src/crucible.ts`    | Turning each Crucible alert record seen in the window into an alert record                      |
 | `src/catalog.ts`     | The catalog rows a run writes, events and fault episodes, and how many open faults reach no one |
 | `src/sort.ts`        | The rules that give each alert one outcome, and what the report gets                            |
 | `src/issues.ts`      | One GitHub issue for each component and condition whose fix can be drafted                      |
 | `src/snapshot.ts`    | Loading one S3 rules snapshot into temporary files for each event                               |
 | `scripts/package.sh` | Building the reproducible event handler zip with its production dependencies                    |
+
+With an alarm file, the hourly run checks every alarm name against the registry, even when actions are off. `alarms_without_row` lists the sorted names with zero or several matches in the report and gives their count in the log. The sorter raises one `alarm_without_row` warning until every alarm has one match, then sends a clear.
 
 ## What it leaves to others
 
