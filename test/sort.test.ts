@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
@@ -205,6 +205,134 @@ function tracker(units?: Units) {
   return { issues, comments, labelPosts, visit };
 }
 
+function serviceRun(t: TestContext, ...rows: Json[]) {
+  const folder = mkdtempSync(join(tmpdir(), 'sort-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const now = Date.parse('2026-01-02T12:00:00Z');
+  const config = {
+    log: join(folder, 'log'),
+    registry: join(folder, 'registry'),
+    report: join(folder, 'report'),
+    units: join(folder, 'units'),
+    catalog: join(folder, 'catalog'),
+    quiet_hours: 6,
+    probe_origin: 'probe',
+    max_gap_hours: 7,
+    served_repos: ['served'],
+  };
+  mkdirSync(config.registry);
+  for (const row of rows) writeFileSync(join(config.registry, `${row.component_id}.yaml`), JSON.stringify(row));
+  const day = join(config.log, 'dt=2026-01-02');
+  mkdirSync(day, { recursive: true });
+  const time = new Date(now).toISOString();
+  writeFileSync(
+    join(day, 'probe'),
+    JSON.stringify({ time, detail: { origin: 'probe', severity: 'info', severity_raw: 'info' } }),
+  );
+  const fail = (...names: string[]) => {
+    const events = names.map((UNIT) => ({
+      timestamp: now - HOUR,
+      message: JSON.stringify({
+        body: { UNIT, INVOCATION_ID: 'one', MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'failed' },
+      }),
+    }));
+    writeFileSync(config.units, JSON.stringify({ events }));
+  };
+  const items = () =>
+    JSON.parse(readFileSync(config.report, 'utf8')).items.map((item: Json) => [
+      item.component,
+      item.condition,
+      item.outcome,
+    ]);
+  return { config, folder, now, time, fail, items };
+}
+
+test('a failing service hides behind an alarm that is already red', async (t) => {
+  const { config, folder, now, fail, items } = serviceRun(
+    t,
+    row('watcher', { alert_channel: 'cloudwatch:down' }),
+    row('good'),
+  );
+  const alarms = join(folder, 'alarms');
+  writeFileSync(
+    alarms,
+    JSON.stringify({
+      MetricAlarms: [
+        { AlarmName: 'down', StateValue: 'ALARM', StateTransitionedTimestamp: new Date(now - 8 * HOUR).toISOString() },
+      ],
+      AlarmHistoryItems: [],
+    }),
+  );
+  fail('good.service');
+  await run({ ...config, alarms }, now);
+  assert.deepEqual(items(), [
+    ['good', 'unit_failed', 'fix'],
+    ['watcher', 'down', 'fix'],
+  ]);
+});
+
+test('one failure opens two issues', async (t) => {
+  const { config, folder, now, time, fail, items } = serviceRun(t, row('good'));
+  const checks = join(folder, 'checks');
+  mkdirSync(join(checks, 'probe'), { recursive: true });
+  writeFileSync(
+    join(checks, 'probe', 'latest.json'),
+    JSON.stringify({ check_id: 'probe', component_id: 'good', status: 'error', ran_at: time }),
+  );
+  fail('good.service');
+  const summary = await run({ ...config, checks }, now);
+  assert.equal(summary.faults, 1);
+  assert.deepEqual(items(), [['good', 'check_failed', 'fix']]);
+});
+
+test('a cleared alert hides a service failure while an open alert gets a duplicate', async (t) => {
+  const { config, now, time, fail, items } = serviceRun(t, row('good'), row('bad'));
+  const records = [fired(now, 'good'), fired(now, 'good', { state: 'cleared' }), fired(now, 'bad')];
+  writeFileSync(
+    join(config.log, 'dt=2026-01-02', 'alerts'),
+    records.map(({ detail }) => JSON.stringify({ time, detail })).join('\n'),
+  );
+  fail('good.service', 'bad.service');
+  await run(config, now);
+  assert.deepEqual(
+    items().filter(([, condition]: string[]) => condition === 'unit_failed'),
+    [['good', 'unit_failed', 'fix']],
+  );
+});
+
+test('a service instance without a row of its own has no owner', async (t) => {
+  const { config, now, fail, items } = serviceRun(t, row('jobs', { origin: 'systemd:job@.service' }));
+  fail('job@x.service', 'absent.service');
+  await run(config, now);
+  assert.deepEqual(items(), [
+    ['jobs', 'unit_failed', 'fix'],
+    ['systemd_unit=absent.service', 'unit_failed', 'fix-alert'],
+  ]);
+  const event = JSON.parse(readFileSync(join(config.catalog, 'events.ndjson'), 'utf8').split('\n')[0] ?? '');
+  assert.equal(event.source_id, `unit_failed:job@x.service@${new Date(now - HOUR).toISOString()}`);
+  assert.equal(event.severity, 'error');
+});
+
+test('a missing unit log stops the run', async (t) => {
+  const { config, now, fail, items } = serviceRun(t, row('good'));
+  const { visit } = tracker();
+  const hour = now / HOUR;
+  fail('good.service');
+  const revisit = (later: number) => {
+    const end = now + later * HOUR;
+    return visit(hour + later, readUnits(config.units, end - 24 * HOUR, end).alerts);
+  };
+  assert.deepEqual(await revisit(0), [['filed', 1]]);
+  assert.deepEqual(await revisit(1), []);
+  rmSync(config.units);
+  await run(config, now);
+  assert.deepEqual(items(), [['unknown sender', 'unreadable unit log', 'fix-alert']]);
+  assert.equal(Date.parse(JSON.parse(readFileSync(join(config.catalog, 'run.json'), 'utf8')).window_start), 0);
+  assert.deepEqual(await revisit(25), [['held', 1]]);
+  fail('good.service');
+  assert.deepEqual(await revisit(26), [['closed', 1]]);
+});
+
 test('the issue quotes only the failed invocation of the service behind the timer', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'units-'));
   t.after(() => rmSync(folder, { recursive: true }));
@@ -219,7 +347,7 @@ test('the issue quotes only the failed invocation of the service behind the time
     { ...service, MESSAGE: 'too late' },
   ].map((body, timestamp) => ({ timestamp, message: JSON.stringify({ body }) }));
   writeFileSync(path, JSON.stringify({ events }));
-  const { issues, visit } = tracker(readUnits(path));
+  const { issues, visit } = tracker(readUnits(path, 10, 20).log);
   await visit(1, [fired(0, 'good')], { labels: ['alert', 'ready'] });
   assert.deepEqual(issues[0]?.labels, ['alert', 'ready']);
   assert.match(
