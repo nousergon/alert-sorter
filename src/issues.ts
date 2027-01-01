@@ -142,6 +142,10 @@ export async function fileIssues(
         ? '\n\nThe check works. Its text names what it found. Repair that, in its own place, and not the check.'
         : (log?.section ?? '');
       const missing = log?.missing ? { log: 'missing' as const } : {};
+      const labelsForFiring = () => {
+        const person = check ? finding : log?.missing;
+        return person ? [label, ...(config.person_labels ?? [])] : config.labels;
+      };
       if (!issue) {
         if (filed >= config.max_new) return { action: 'capped' };
         const repo = `${owner}/${first.repo}`;
@@ -152,9 +156,7 @@ export async function fileIssues(
         filed++;
         const title = `Alert: ${inline(component)}: ${inline(condition)}`.slice(0, 200);
         const body = renderBody(repo, group, first, files, state, section);
-        const person = check ? finding : log?.missing;
-        const labels = person ? [label, ...(config.person_labels ?? [])] : config.labels;
-        const created = await write('POST', path, { title, body, labels });
+        const created = await write('POST', path, { title, body, labels: labelsForFiring() });
         return {
           action: 'filed',
           title,
@@ -172,6 +174,8 @@ export async function fileIssues(
       }
       if (issue.ruledOut) return { action: 'ruled_out', number };
       if (Date.parse(last) <= issue.closedAt) return undefined;
+      // Label first: once open, the issue must never restart a stopped repair.
+      await write('POST', `${path}/${number}/labels`, { labels: labelsForFiring() });
       await write('PATCH', `${path}/${number}`, { state: 'open', body });
       await write('POST', `${path}/${number}/comments`, {
         body: `Reopened: the alert fired again at ${last}, after this issue was closed.${section}`,
