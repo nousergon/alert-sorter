@@ -221,21 +221,49 @@ test('the issue quotes only the failed invocation of the service behind the time
   );
 });
 
-test('a missing log leaves the drafter off the issue and reopening keeps its labels', async () => {
+const issueLabels = { labels: ['alert', 'ready'], person_labels: ['review'] };
+
+test('a check that broke waits for a person because its service log is empty', async () => {
+  const { issues, visit } = tracker(() => undefined);
+  const { alerts } = probeResult(HOUR)(0);
+  await visit(1, alerts, issueLabels);
+  assert.deepEqual(issues[0]?.labels, issueLabels.labels);
+  assert.doesNotMatch(String(issues[0]?.body), /A person has to look/);
+});
+
+test('a finding starts a repair of the check that found it', async () => {
+  const { issues, visit } = tracker(() => ['older failure']);
+  const { alerts, settled } = probeResult(HOUR, 'attention')(0, 'disk_full');
+  await visit(1, alerts, issueLabels, undefined, [...settled]);
+  assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
+  assert.doesNotMatch(String(issues[0]?.body), /## Log|older failure/);
+  assert.match(
+    String(issues[0]?.body),
+    /The check works\. Its text names what it found\. Repair that, in its own place, and not the check\./,
+  );
+});
+
+test('a warning hides a broken check in the same issue', async () => {
+  const { issues, visit } = tracker(() => undefined);
+  const warning = fired(0, 'good', { alert_class: 'check_failed', severity: 'warning', severity_raw: 'warning' });
+  await visit(1, [warning, ...probeResult(HOUR)(0).alerts], issueLabels);
+  assert.deepEqual(issues[0]?.labels, issueLabels.labels);
+});
+
+test('a failed service without a log starts a repair', async () => {
   let lines: string[] | undefined;
   const { issues, comments, visit } = tracker(() => lines);
-  const config = { labels: ['alert', 'ready'], person_labels: ['review'] };
-  await visit(1, [fired(0, 'good')], config);
+  await visit(1, [fired(0, 'good')], issueLabels);
   assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
   assert.match(String(issues[0]?.body), /The log holds nothing about this failure\. A person has to look\./);
   await visit(25, []);
   lines = ['new failure'];
-  await visit(27, [fired(26 * HOUR, 'good')], config);
+  await visit(27, [fired(26 * HOUR, 'good')], issueLabels);
   assert.match(String(comments.at(-1)), /Reopened:.*~~~text\n\| new failure\n~~~/s);
   assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
   await visit(51, []);
   lines = undefined;
-  await visit(53, [fired(52 * HOUR, 'good')], config);
+  await visit(53, [fired(52 * HOUR, 'good')], issueLabels);
   assert.match(
     String(comments.at(-1)),
     /Reopened:.*The log holds nothing about this failure\. A person has to look\./s,
@@ -447,12 +475,12 @@ test('a check that fails quietly or stops becomes an alert, and one that is off 
 });
 
 /** A folder with one check's newest result, rewritten at each call. */
-function probeResult(now: number) {
+function probeResult(now: number, status = 'error') {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-probe-'));
   mkdirSync(join(folder, 'probe'));
   return (ranAt: number, ...conditions: string[]) => {
     const findings = conditions.map((condition, i) => ({ key: `model-${i}`, detail: condition, condition }));
-    const result = { check_id: 'probe', component_id: 'good', status: 'error', cadence_minutes: 60, findings };
+    const result = { check_id: 'probe', component_id: 'good', status, cadence_minutes: 60, findings };
     writeFileSync(
       join(folder, 'probe', 'latest.json'),
       JSON.stringify({ ...result, ran_at: new Date(ranAt).toISOString() }),
