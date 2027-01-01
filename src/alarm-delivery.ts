@@ -6,13 +6,19 @@ interface Receipts {
   settle(key: string, result: Receipt): Promise<void>;
 }
 
+export function parseMode(value: unknown) {
+  return value === 'HTML' || value === 'Markdown' ? value : undefined;
+}
+
+type ParseMode = ReturnType<typeof parseMode>;
+
 type Decision = {
   source: string;
   source_id: string;
   component: string;
   condition: string;
   delivery: 'telegram_page' | 'telegram_silent';
-} & ({ state: 'opened' | 'cleared'; action: string } | { body: string; severity: string });
+} & ({ state: 'opened' | 'cleared'; action: string } | { body: string; severity: string; parse_mode?: ParseMode });
 
 function message(decision: Decision) {
   const { component, condition } = decision;
@@ -24,7 +30,7 @@ function message(decision: Decision) {
   return characters.length > limit ? `${characters.slice(0, limit - 1).join('')}…` : value;
 }
 
-type Send = (text: string, silent: boolean) => Promise<{ ok: boolean }>;
+export type Send = (text: string, silent: boolean, parse_mode?: ParseMode) => Promise<{ ok: boolean }>;
 
 export function createDelivery(send: Send, receipts: Receipts) {
   return async (decision: Decision): Promise<Receipt> => {
@@ -35,7 +41,8 @@ export function createDelivery(send: Send, receipts: Receipts) {
 
     let result: Receipt = 'unknown';
     try {
-      const { ok } = await send(message(decision), delivery === 'telegram_silent');
+      const mode = 'body' in decision ? decision.parse_mode : undefined;
+      const { ok } = await send(message(decision), delivery === 'telegram_silent', mode);
       if (ok === true) result = 'accepted';
       if (ok === false) result = 'rejected';
     } catch {

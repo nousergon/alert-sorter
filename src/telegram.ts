@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { createDelivery, type Receipt } from './alarm-delivery.ts';
+import { createDelivery, type Receipt, type Send } from './alarm-delivery.ts';
 import { eventTime, isObject, RunError } from './log.ts';
 import { readParameter } from './parameter.ts';
 
@@ -72,7 +72,7 @@ export async function telegram() {
   if (topic !== undefined && (!/^[1-9]\d*$/.test(topic) || !Number.isSafeInteger(message_thread_id)))
     throw new RunError('invalid delivery thread');
 
-  async function send(text: string, silent: boolean) {
+  const send: Send = async (text, silent, parse_mode) => {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -82,16 +82,18 @@ export async function telegram() {
         chat_id,
         message_thread_id,
         text: Array.from(text).slice(0, 4096).join(''),
+        parse_mode,
         disable_notification: silent,
       }),
     });
+    if (response.status === 400 && parse_mode) return send(text, silent);
     if (response.status >= 400 && response.status < 500) return { ok: false };
     if (response.status === 200) {
       const answer: unknown = await response.json();
       if (isObject(answer) && answer.ok === true) return { ok: true };
     }
     throw new RunError('unknown delivery result');
-  }
+  };
 
   return createDelivery(send, await receipts(bucket, prefix));
 }

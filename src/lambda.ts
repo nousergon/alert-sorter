@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { createDelivery, Receipt } from './alarm-delivery.ts';
+import { type createDelivery, parseMode, type Receipt } from './alarm-delivery.ts';
 import { alarmChange } from './alarms.ts';
 import { type AlertRecord, isObject, type Json, logRecord, RunError, text } from './log.ts';
 import { parseConfig, sortingRules } from './main.ts';
@@ -121,6 +121,7 @@ export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
             ...decision,
             delivery,
             body: text(detail.body),
+            parse_mode: parseMode(detail.parse_mode),
             severity: severity === 'info' || SEVERITIES.includes(severity) ? severity : 'unknown',
           });
         } else {
