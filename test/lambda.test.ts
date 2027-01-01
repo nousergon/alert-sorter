@@ -208,6 +208,7 @@ test('an alert that was handed over reaches nobody', async (t) => {
   assert.equal(first.delivery_result, 'accepted');
   assert.equal(overlap.delivery_result, 'unknown');
   assert.deepEqual(await handle(event), first);
+  await handle({ ...alert, id: 'cleared', detail: { ...handedOver, state: 'cleared', body: 'recovered' } });
   route('silent');
   const body = '😀'.repeat(3999);
   await handle({
@@ -217,6 +218,7 @@ test('an alert that was handed over reaches nobody', async (t) => {
   });
   assert.deepEqual(calls, [
     [event.detail.body, false],
+    ['recovered', true],
     [`${body}…`, true],
   ]);
   assert.doesNotMatch(lines.join(''), /private|😀/);

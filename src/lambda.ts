@@ -61,7 +61,7 @@ function deliveryFor(source: string, detail: Json, index?: string) {
     return sendRule(name, detail.state === 'opened', index);
   }
   if (source !== 'alert log' || detail.handed_over !== true) return;
-  const rule = sendRule(name, true, index);
+  const rule = sendRule(name, detail.state !== 'cleared', index);
   return rule.delivery === 'unresolved' ? { ...rule, delivery: 'telegram_page' } : rule;
 }
 
