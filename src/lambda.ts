@@ -5,7 +5,7 @@ import { type AlertRecord, isObject, type Json, logRecord, RunError, text } from
 import { parseConfig, sortingRules } from './main.ts';
 import { readParameter } from './parameter.ts';
 import { readRegistry, rowsOf, runtimeKey } from './registry.ts';
-import { registryRule, sortAlerts } from './sort.ts';
+import { registryRule, SEVERITIES, sortAlerts } from './sort.ts';
 
 function eventRecord(event: Json): AlertRecord | undefined {
   const { source, detail } = event;
@@ -33,8 +33,7 @@ function unresolved(delivery_rule: string) {
   return { delivery: 'unresolved', delivery_rule };
 }
 
-function alarmDelivery(detail: Json, path = process.env.ALERT_SORTER_SEND_INDEX) {
-  if (detail.severity_raw === 'INSUFFICIENT_DATA') return { delivery: 'none', delivery_rule: 'insufficient_data' };
+function sendRule(name: string, buzz: boolean, path = process.env.ALERT_SORTER_SEND_INDEX) {
   if (!path?.trim()) return unresolved('send_index_not_configured');
   let index: unknown;
   try {
@@ -44,16 +43,26 @@ function alarmDelivery(detail: Json, path = process.env.ALERT_SORTER_SEND_INDEX)
   }
   if (!isObject(index) || index.schema_version !== 1) return unresolved('unsupported_send_index_version');
   if (!isObject(index.kinds)) return unresolved('invalid_send_index');
-  const name = text(detail.alert_class);
   if (!Object.hasOwn(index.kinds, name)) return unresolved('missing_alert_class');
   const entry = index.kinds[name];
   const send = isObject(entry) ? entry.send : undefined;
   if (send === 'stored') return { delivery: 'none', delivery_rule: send };
   if (send !== 'page' && send !== 'silent') return unresolved('invalid_send_entry');
   return {
-    delivery: send === 'page' && detail.state === 'opened' ? 'telegram_page' : 'telegram_silent',
+    delivery: send === 'page' && buzz ? 'telegram_page' : 'telegram_silent',
     delivery_rule: send,
   };
+}
+
+function deliveryFor(source: string, detail: Json, index?: string) {
+  const name = text(detail.alert_class) || text(detail.source);
+  if (source === 'cloudwatch') {
+    if (detail.severity_raw === 'INSUFFICIENT_DATA') return { delivery: 'none', delivery_rule: 'insufficient_data' };
+    return sendRule(name, detail.state === 'opened', index);
+  }
+  if (source !== 'alert log' || detail.handed_over !== true) return;
+  const rule = sendRule(name, true, index);
+  return rule.delivery === 'unresolved' ? { ...rule, delivery: 'telegram_page' } : rule;
 }
 
 interface Rules {
@@ -79,9 +88,9 @@ function decide(event: unknown, rules?: Rules) {
     component: item.component,
     condition: item.condition,
     outcome: record.detail.state === 'cleared' ? 'cleared' : (item.firing?.outcome ?? 'informational'),
-    ...(record.seen.source === 'cloudwatch' && alarmDelivery(record.detail, rules?.index)),
+    ...deliveryFor(record.seen.source, record.detail, rules?.index),
   };
-  return { decision, registry, record };
+  return { decision, registry, record, severity: item.severity };
 }
 
 /** A `{key}` in the address stands for the secret that ALERT_SORTER_HEALTH_PING_KEY_PARAM names. */
@@ -101,19 +110,25 @@ async function healthPing(value: string, param = process.env.ALERT_SORTER_HEALTH
 
 export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
   return async (event: unknown, rules?: Rules) => {
-    const { decision, registry, record } = decide(event, rules);
+    const { decision, registry, record, severity } = decide(event, rules);
     const { delivery } = decision;
     let delivery_result: Receipt | undefined;
     if (deliver && (delivery === 'telegram_page' || delivery === 'telegram_silent')) {
-      const rows = rowsOf(registry, runtimeKey(record.detail));
-      const { action } = registryRule(rows.length === 1 ? rows[0] : undefined, [decision.condition], record.at);
+      const { detail } = record;
       try {
-        delivery_result = await deliver({
-          ...decision,
-          delivery,
-          state: record.detail.state === 'cleared' ? 'cleared' : 'opened',
-          action,
-        });
+        if (decision.source === 'alert log') {
+          delivery_result = await deliver({
+            ...decision,
+            delivery,
+            body: text(detail.body),
+            severity: severity === 'info' || SEVERITIES.includes(severity) ? severity : 'unknown',
+          });
+        } else {
+          const rows = rowsOf(registry, runtimeKey(detail));
+          const { action } = registryRule(rows.length === 1 ? rows[0] : undefined, [decision.condition], record.at);
+          const state = detail.state === 'cleared' ? 'cleared' : 'opened';
+          delivery_result = await deliver({ ...decision, delivery, state, action });
+        }
       } catch {
         console.log(JSON.stringify({ ...decision, delivery_result: 'unknown' }));
         throw new RunError('could not record alarm delivery');
