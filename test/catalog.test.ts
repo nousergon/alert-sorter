@@ -12,6 +12,7 @@ import { type Json, readRecords, readWindow } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry, readRegistry, rowsOf, unreached } from '../src/registry.ts';
 import { sortAlerts } from '../src/sort.ts';
+import { receiptName } from '../src/telegram.ts';
 
 const HOUR = 3600_000;
 const NOW = Date.parse('2026-01-02T00:00:00Z');
@@ -164,6 +165,65 @@ test('a record read twice is stored once, even without an id, and keeps the chan
     fault: 'job_failed',
   });
   assert.match(events[1]?.source_id ?? '', /^[0-9a-f]{32}$/);
+});
+
+test('a message that the sorter sent is missing from the count', async () => {
+  const dir = folder();
+  const receipts = join(dir, 'receipts');
+  const catalog = join(dir, 'catalog');
+  const registry = join(dir, 'registry');
+  const log = join(dir, 'dt=2026-01-01');
+  mkdirSync(log);
+  mkdirSync(registry);
+  writeFileSync(join(registry, 'job.yaml'), JSON.stringify(row('job')));
+  const time = iso(NOW - HOUR);
+  const detail = { origin: 'probe', alert_class: 'test', handed_over: true, severity: 'info', severity_raw: 'info' };
+  const results = { sent: 'accepted', failed: 'rejected', claimed: null, broken: null, wrong: 'accepted' };
+  writeFileSync(
+    join(log, 'a'),
+    Object.keys(results)
+      .map((id) => JSON.stringify({ id, time, detail }))
+      .join('\n'),
+  );
+  const config = parseConfig(
+    JSON.stringify({
+      log: dir,
+      registry,
+      receipts,
+      catalog,
+      report: join(dir, 'report.json'),
+      quiet_hours: 6,
+      probe_origin: 'probe',
+      max_gap_hours: 7,
+      served_repos: [],
+    }),
+  );
+  await assert.rejects(run(config, NOW), { code: 'ENOENT' });
+  mkdirSync(receipts);
+  for (const [id, result] of Object.entries(results)) {
+    const key = JSON.stringify(['alert log', id]);
+    const body = JSON.stringify({ key: id === 'wrong' ? 'other' : key, result, time });
+    writeFileSync(join(receipts, receiptName(key)), id === 'broken' ? '{' : body);
+  }
+  await run(config, NOW);
+  const events = readFileSync(join(catalog, 'events.ndjson'), 'utf8').trim().split('\n');
+  assert.deepEqual(
+    events.map((line) => JSON.parse(line).sent_to),
+    [{ telegram: true }, { telegram: false }, { telegram: null }, { telegram: null }, { telegram: null }],
+  );
+});
+
+test("a sender's own delivery is lost", () => {
+  const channels = { telegram: true, sns: true };
+  const detail = { alert_class: 'job_failed', handed_over: true, severity: 'error', channels };
+  const { records } = readRecords(JSON.stringify({ id: 'job-1', time: iso(NOW), detail }));
+  const { observed } = sortAlerts(records, indexRegistry([]), rules);
+  const receipts = folder();
+  assert.deepEqual(eventRows(observed, receipts)[0]?.sent_to, { telegram: true, sns: true });
+  const key = JSON.stringify(['alert log', 'job-1']);
+  writeFileSync(join(receipts, receiptName(key)), JSON.stringify({ key, result: 'rejected', time: iso(NOW) }));
+  assert.deepEqual(eventRows(observed, receipts)[0]?.sent_to, { telegram: false, sns: true });
+  assert.deepEqual(eventRows(observed)[0]?.sent_to, { telegram: true, sns: true });
 });
 
 test('an open fault with no live destination is counted as undelivered, and a dry run delivers nothing', () => {

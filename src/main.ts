@@ -5,7 +5,7 @@ import { clearRows, eventRows, faultRows, tagged, undelivered, writeCatalog } fr
 import { readChecks } from './checks.ts';
 import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
-import { fileIssues, github, type IssueConfig, REPAIR_REFUSED } from './issues.ts';
+import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { type AlertRecord, isObject, type Json, RunError, readWindow } from './log.ts';
 import { type Registry, type RowAddition, readRegistry, rowsOf, runtimeKey, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
@@ -38,6 +38,8 @@ interface Config {
   crucible?: string;
   /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
   catalog?: string;
+  /** A local copy of the handler's Telegram receipts. */
+  receipts?: string;
   /** Left out: report only. */
   issues?: IssueConfig;
 }
@@ -59,6 +61,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   units: 'string',
   crucible: 'string',
   catalog: 'string',
+  receipts: 'string',
   issues: {
     tracker: 'string',
     labels: 'list',
@@ -76,6 +79,7 @@ const OPTIONAL = [
   'alarms',
   'crucible',
   'catalog',
+  'receipts',
   'issues',
   'units',
   'person_labels',
@@ -140,15 +144,15 @@ export function sortingRules(config: Config, now: number): Rules {
   };
 }
 
-function sorterAlert(condition: string, lines: string[], now: number) {
+function alarmOwnership(names: string[], now: number) {
   const detail = {
     runtime: { component_id: 'alert-sorter' },
-    alert_class: condition,
-    identity_key: condition,
+    alert_class: ALARM_WITHOUT_ROW,
+    identity_key: ALARM_WITHOUT_ROW,
   };
-  if (!lines.length) return [{ at: now, detail: { ...detail, state: 'cleared' } }];
+  if (!names.length) return [{ at: now, detail: { ...detail, state: 'cleared' } }];
   return tagged('checks', [
-    { at: now, detail: { ...detail, severity: 'warning', severity_raw: 'warning', body: lines.join('\n') } },
+    { at: now, detail: { ...detail, severity: 'warning', severity_raw: 'warning', body: names.join('\n') } },
   ]);
 }
 
@@ -193,7 +197,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...tagged('checks', checks.alerts),
     ...tagged('incidents', incidents.alerts),
     ...(alarms?.records ?? []),
-    ...(withoutRow ? sorterAlert(ALARM_WITHOUT_ROW, withoutRow, now) : []),
+    ...(withoutRow ? alarmOwnership(withoutRow, now) : []),
     ...crucible,
     // A clear has no event of its own: it only ends the episode it comes after.
     ...checks.clears,
@@ -217,24 +221,19 @@ export async function run(config: Config, now: number): Promise<Json> {
       sorted = sortAlerts(read, registry, rules);
     }
   }
+  const { firings, informational, observed, unmatched } = sorted;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
+  const events = eventRows(observed, config.receipts);
   const { steps, live } = config.issues
-    ? await fileIssues(sorted.firings, config.issues, {
+    ? await fileIssues(firings, config.issues, {
         now,
         quiet,
         settled: checks.settled,
         runId,
         call: github(),
         ...(units && { units: units.log }),
-        onRefusals(lines) {
-          const alert = sorterAlert(REPAIR_REFUSED, lines, now);
-          sorted = sortAlerts([...read, ...alert], registry, rules);
-          return sorted.firings;
-        },
       })
     : { steps: [], live: new Map<string, string>() };
-  const { firings, informational, observed, unmatched } = sorted;
-  const events = eventRows(observed);
   const faults = faultRows(observed, live);
   // A failed write fails the run: a catalog that silently stops looks like a quiet fleet.
   const window = {
