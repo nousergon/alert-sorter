@@ -14,13 +14,13 @@ interface Entry {
 
 export type Units = (unit: string) => string[] | undefined;
 
-/** The last output of the newest failed invocation, from filter-log-events. */
-export function readUnits(path: string): Units {
+/** Failed invocations in the window and the last output of the newest one, from filter-log-events. */
+export function readUnits(path: string, from = -Infinity, to = Infinity) {
   let file: unknown;
   try {
     file = JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    file = undefined; // the parser's message quotes the file
+  } catch (error) {
+    file = isObject(error) && error.code === 'ENOENT' ? { events: [] } : undefined; // the parser's message quotes the file
   }
   if (!isObject(file) || !Array.isArray(file.events)) throw new RunError('the unit log is no readable list of events');
   const entries: Entry[] = [];
@@ -47,10 +47,18 @@ export function readUnits(path: string): Units {
     });
   }
   entries.sort((a, b) => a.at - b.at);
-  return (name) => {
-    const failure = entries.findLast(
-      ({ failed, unit }) => failed && (unit === name || unit.replace(/@.+\.service$/, '@.service') === name),
-    );
+  const failed = entries.filter((e) => e.failed && e.unit.endsWith('.service') && e.at >= from && e.at <= to);
+  const failures = [];
+  for (const [unit, group] of Map.groupBy(failed, (e) => e.unit)) {
+    const first = group[0];
+    const last = group.at(-1);
+    if (!first || !last) continue;
+    // systemd can report both the process exit and the unit failure for one invocation.
+    const count = new Set(group.map(({ run, at }) => run || at)).size;
+    failures.push({ unit, first: first.at, at: last.at, count });
+  }
+  const output: Units = (name) => {
+    const failure = failed.findLast(({ unit }) => unit === name || unit.replace(/@.+\.service$/, '@.service') === name);
     if (!failure?.run) return undefined;
     const lines = entries.filter(
       ({ at, unit, run, message }) => message && unit === failure.unit && at <= failure.at && run === failure.run,
@@ -58,4 +66,5 @@ export function readUnits(path: string): Units {
     if (!lines.some(({ fromUnit }) => fromUnit)) return undefined;
     return lines.slice(-50).map(({ message }) => message);
   };
+  return Object.assign(output, { failures });
 }

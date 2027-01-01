@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { type TestContext, test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
@@ -597,6 +597,88 @@ test('an open incident goes to the incident process and never gets a drafted iss
     'SEV2: job failed twice\nopen 15 days, past its limit of 14\nhttps://example.org/issues/example-I1',
   );
   assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
+});
+
+function serviceRun(t: TestContext) {
+  const folder = mkdtempSync(join(tmpdir(), 'service-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const now = Date.parse('2026-01-02T12:00:00Z');
+  const config = {
+    log: folder,
+    registry: join(folder, 'registry'),
+    units: join(folder, 'units.json'),
+    report: join(folder, 'report.json'),
+    quiet_hours: 6,
+    probe_origin: 'probe',
+    max_gap_hours: 7,
+    served_repos: ['served'],
+  };
+  const day = join(folder, 'dt=2026-01-02');
+  mkdirSync(day);
+  const probe = { origin: 'probe', severity: 'info', severity_raw: 'info' };
+  writeFileSync(join(day, 'log'), JSON.stringify({ time: new Date(now), detail: probe }));
+  mkdirSync(config.registry);
+  const register = (id: string, more: Json = {}) =>
+    writeFileSync(join(config.registry, `${id}.yaml`), JSON.stringify(row(id, more)));
+  register('watcher', { alert_channel: 'cloudwatch:services' });
+  const fail = (UNIT: string) => {
+    const body = { UNIT, INVOCATION_ID: 'one', MESSAGE_ID: '5eb03494b6584870a536b337290809b3', MESSAGE: 'failed' };
+    const events = [{ timestamp: now - HOUR, message: JSON.stringify({ body }) }];
+    writeFileSync(config.units, JSON.stringify({ events }));
+  };
+  const items = () => JSON.parse(readFileSync(config.report, 'utf8')).items;
+  return { config, now, register, fail, items };
+}
+
+test('a failing service hides behind an alarm that is already red', async (t) => {
+  const { config, now, register, fail, items } = serviceRun(t);
+  register('job');
+  const alarms = join(config.log, 'alarms.json');
+  const alarm = { AlarmName: 'services', StateValue: 'ALARM', StateTransitionedTimestamp: new Date(now - 12 * HOUR) };
+  writeFileSync(alarms, JSON.stringify({ MetricAlarms: [alarm], AlarmHistoryItems: [] }));
+  fail('job.service');
+  for (const at of [now, now + HOUR]) {
+    const summary = await run({ ...config, alarms }, at);
+    assert.equal(summary.faults, 2);
+    const [job, watcher] = items();
+    assert.deepEqual([watcher.component, watcher.condition], ['watcher', 'services']);
+    assert.deepEqual([job.component, job.condition, job.outcome], ['job', 'unit_failed', 'fix']);
+    const [alert] = job.alerts;
+    assert.deepEqual(
+      [alert.instance, alert.severity, alert.last_at],
+      ['job.service', 'error', new Date(now - HOUR).toISOString()],
+    );
+    assert.equal(alert.message, `Failed invocations: 1. First: ${alert.last_at}. Newest: ${alert.last_at}.`);
+  }
+  assert.equal((await run({ ...config, alarms }, now + 6 * HOUR)).faults, 1);
+});
+
+test('one failure opens two issues', async (t) => {
+  const { config, now, register, fail, items } = serviceRun(t);
+  register('job');
+  fail('job.service');
+  const checks = join(config.log, 'checks');
+  mkdirSync(join(checks, 'probe'), { recursive: true });
+  const check = { check_id: 'probe', component_id: 'job', status: 'error', ran_at: new Date(now) };
+  writeFileSync(join(checks, 'probe', 'latest.json'), JSON.stringify(check));
+  assert.equal((await run({ ...config, checks }, now)).faults, 1);
+  assert.equal(items()[0].condition, 'check_failed');
+});
+
+test('a service instance without a row of its own has no owner', async (t) => {
+  const { config, now, register, fail, items } = serviceRun(t);
+  fail('job@x.service');
+  assert.equal((await run(config, now)).fix_alert, 1);
+  register('jobs', { origin: 'systemd:job@.service' });
+  await run(config, now);
+  const [job] = items();
+  assert.deepEqual([job.component, job.alerts[0].instance], ['jobs', 'job@x.service']);
+});
+
+test('a missing unit log stops the run', async (t) => {
+  const { config, now } = serviceRun(t);
+  const summary = await run(config, now);
+  assert.deepEqual([summary.outcome, summary.alerts, summary.faults], ['ok', 0, 0]);
 });
 
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {

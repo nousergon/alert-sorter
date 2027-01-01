@@ -53,9 +53,12 @@ test('a template keeps systemd messages alongside output from only the instance 
     event(1, { _SYSTEMD_UNIT: east, _SYSTEMD_INVOCATION_ID: 'two', MESSAGE: 'east jammed' }),
     event(3, { UNIT: east, INVOCATION_ID: 'two', MESSAGE: 'east stopped', MESSAGE_ID: failed }),
   ];
-  const units = readUnits(file(t, { events }));
+  const path = file(t, { events });
+  const units = readUnits(path);
   assert.deepEqual(units('mill@.service'), ['east jammed', 'east stopped']);
   assert.deepEqual(units(west), ['west jammed', 'west stopped']);
+  const earlier = readUnits(path, 2, 2);
+  assert.deepEqual(earlier('mill@.service'), ['west jammed', 'west stopped']);
 });
 
 test('damaged journal entries are skipped without losing readable output', (t) => {
@@ -74,11 +77,26 @@ test('damaged journal entries are skipped without losing readable output', (t) =
   assert.deepEqual(readUnits(file(t, { events }))(run._SYSTEMD_UNIT), ['too hot']);
 });
 
-test('an unreadable event list fails the run but an empty list does not', (t) => {
+test('two failure messages for one invocation do not count as two failed runs', (t) => {
+  const unit = 'mill.service';
+  const failure = (at: number, run: string) =>
+    event(at, { UNIT: unit, INVOCATION_ID: run, MESSAGE: 'stopped', MESSAGE_ID: failed });
+  const events = [
+    failure(5, 'future'),
+    failure(4, 'two'),
+    failure(3, 'two'),
+    failure(1, 'old'),
+    event(2, { _SYSTEMD_UNIT: unit, _SYSTEMD_INVOCATION_ID: 'one', MESSAGE: 'failed', MESSAGE_ID: failed }),
+    event(3, { UNIT: 'mill.timer', MESSAGE: 'failed', MESSAGE_ID: failed }),
+  ];
+  assert.deepEqual(readUnits(file(t, { events }), 2, 4).failures, [{ unit, first: 2, at: 4, count: 2 }]);
+});
+
+test('a malformed event list fails the run but an empty or missing file adds no failures', (t) => {
   const path = file(t, { events: [] });
   assert.equal(readUnits(path)('mill.service'), undefined);
   writeFileSync(path, '{}');
   assert.throws(() => readUnits(path), RunError);
   rmSync(path);
-  assert.throws(() => readUnits(path), RunError);
+  assert.deepEqual(readUnits(path).failures, []);
 });
