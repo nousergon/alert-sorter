@@ -121,7 +121,18 @@ export async function fileIssues(
   // The most severe first, so that the cap never holds those back.
   const rank = (group: readonly Firing[]) => Math.max(...group.map((f) => SEVERITIES.indexOf(f.severity)));
   const groups = Map.groupBy(firings.filter(isLive), keyOf);
-  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
+  // A folded watcher alert is no check: no check result could ever settle it.
+  const raisersOf = (group: readonly Firing[]) => group.filter((f) => !f.foldedFrom && raisedByCheck(f, settled));
+  const isFinding = (group: readonly Firing[]) =>
+    raisersOf(group).length > 0 && group.every((f) => f.severity === 'warning');
+  /** The failed service a group is about, if any: a finding is no failed service. */
+  const serviceOf = (group: readonly Firing[]) =>
+    group[0]?.unit && !isFinding(group) ? JSON.stringify([group[0].component, group[0].unit]) : undefined;
+  /** The open issue of each failed service. A dry run has no number for one that it would file. */
+  const covered = new Map<string, number | undefined>();
+  // Open issues go before all others: one covers its service only once its own update has worked.
+  const isOpen = (group: readonly Firing[]) => Number(group.some((f) => known.get(keyOf(f))?.open));
+  for (const group of [...groups.values()].sort((a, b) => isOpen(b) - isOpen(a) || rank(b) - rank(a))) {
     const [first] = group;
     if (!first) continue;
     const { component, condition } = first;
@@ -130,13 +141,19 @@ export async function fileIssues(
     const seen = issue?.open ? Date.parse(issue.state.last) : 0;
     const last = new Date(Math.max(seen, ...group.map((f) => f.lastAt))).toISOString();
     const before = issue?.open ? (issue.state.checks ?? []) : [];
-    // A folded watcher alert is no check: no check result could ever settle it.
-    const raised = group.filter((f) => !f.foldedFrom && raisedByCheck(f, settled)).map((f) => f.instance);
+    const raised = raisersOf(group).map((f) => f.instance);
     const checks = raised.length || before.length ? [...new Set([...before, ...raised])] : undefined;
     const state = { component, condition, last, ...(checks && { checks }) };
     await attempt(component, condition, async () => {
       const check = raised.length > 0;
-      const finding = check && group.every((f) => f.severity === 'warning');
+      const finding = isFinding(group);
+      const service = serviceOf(group);
+      const hold = () => {
+        if (!service || !covered.has(service)) return undefined;
+        const number = covered.get(service);
+        const reason = `issue ${number ?? 'that this run would file'} covers this service`;
+        return { action: 'held' as const, reason, ...(number && { number }) };
+      };
       const log = !finding && units && first.unit && !issue?.open ? renderLog(units(first.unit), check) : undefined;
       const section = finding
         ? '\n\nThe check works. Its text names what it found. Repair that, in its own place, and not the check.'
@@ -147,6 +164,8 @@ export async function fileIssues(
         return person ? [label, ...(config.person_labels ?? [])] : config.labels;
       };
       if (!issue) {
+        const held = hold();
+        if (held) return held;
         if (filed >= config.max_new) return { action: 'capped' };
         const repo = `${owner}/${first.repo}`;
         if (!trees.has(repo)) trees.set(repo, readTree(call, repo));
@@ -157,47 +176,39 @@ export async function fileIssues(
         const title = `Alert: ${inline(component)}: ${inline(condition)}`.slice(0, 200);
         const body = renderBody(repo, group, first, files, state, section);
         const created = await write('POST', path, { title, body, labels: labelsForFiring() });
-        return {
-          action: 'filed',
-          title,
-          body,
-          ...missing,
-          ...(isObject(created) && { number: Number(created.number) }),
-        };
+        const number = isObject(created) ? Number(created.number) : undefined;
+        if (service && (number || config.dry_run)) covered.set(service, number);
+        return { action: 'filed', title, body, ...missing, ...(number && { number }) };
       }
       const { number } = issue;
       const body = issue.body.replace(STATE, () => renderState(state));
       if (issue.open) {
-        if (last <= issue.state.last && (checks?.length ?? 0) <= before.length) return undefined;
-        await write('PATCH', `${path}/${number}`, { body });
-        return { action: 'updated', number };
+        const same = last <= issue.state.last && (checks?.length ?? 0) <= before.length;
+        if (!same) await write('PATCH', `${path}/${number}`, { body });
+        if (service && !covered.has(service)) covered.set(service, number);
+        return same ? undefined : { action: 'updated', number };
       }
       if (issue.ruledOut) return { action: 'ruled_out', number };
       if (Date.parse(last) <= issue.closedAt) return undefined;
+      const held = hold();
+      if (held) return held;
       // Label first: once open, the issue must never restart a stopped repair.
       await write('POST', `${path}/${number}/labels`, { labels: labelsForFiring() });
       await write('PATCH', `${path}/${number}`, { state: 'open', body });
       await write('POST', `${path}/${number}/comments`, {
         body: `Reopened: the alert fired again at ${last}, after this issue was closed.${section}`,
       });
+      if (service) covered.set(service, number);
       return { action: 'reopened', number, ...missing };
     });
   }
 
-  const present = Map.groupBy(firings, keyOf);
+  const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
   if (doubts.has(UNREADABLE_UNIT_LOG)) doubts.add(UNIT_FAILED);
   for (const [key, { number, open, state, body }] of known) {
-    if (!open) continue;
-    const group = present.get(key);
-    let recovered: string | undefined;
-    if (group) {
-      if (state.condition !== UNIT_FAILED || !group.every(isCleared)) continue;
-      const at = Math.max(...group.map((f) => f.clearedAt));
-      if (!(at > Date.parse(state.last))) continue;
-      recovered = new Date(at).toISOString();
-    } else if (!(now - Date.parse(state.last) >= quiet)) continue;
+    if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
@@ -213,9 +224,7 @@ export async function fileIssues(
         body: body.replace(STATE, () => renderState({ ...state, quiet: new Date(now).toISOString() })),
       });
       await write('POST', `${path}/${number}/comments`, {
-        body: recovered
-          ? `Closed: the service's own check was good again at ${recovered}, after the failure.`
-          : `Closed: no alert for ${quiet / 3600_000} hours, and ${state.checks ? 'each check that raised it is now good or accepted' : 'the log of that time is complete'}. It last fired at ${state.last}. It reopens if the alert fires again.`,
+        body: `Closed: no alert for ${quiet / 3600_000} hours, and ${state.checks ? 'each check that raised it is now good or accepted' : 'the log of that time is complete'}. It last fired at ${state.last}. It reopens if the alert fires again.`,
       });
       return { action: 'closed', number };
     });
@@ -223,12 +232,17 @@ export async function fileIssues(
   return { steps, live: liveIssues(known, steps, config) };
 }
 
-/** The address of each key's open issue after this run. A dry run opens, reopens and closes nothing. */
+/**
+ * The address of each key's open issue after this run, its own or the one that covers its service.
+ * A dry run opens, reopens and closes nothing, so there only an issue that was open before covers anything.
+ */
 function liveIssues(known: ReadonlyMap<string, Issue>, steps: readonly IssueStep[], config: IssueConfig) {
   const open = new Map([...known].filter(([, issue]) => issue.open).map(([key, { number }]) => [key, number]));
-  for (const step of config.dry_run ? [] : steps) {
+  const before = new Set(open.values());
+  for (const step of steps) {
+    if (config.dry_run && !(step.action === 'held' && step.number && before.has(step.number))) continue;
     if (step.action === 'closed') open.delete(keyOf(step));
-    else if ((step.action === 'filed' || step.action === 'reopened') && step.number) open.set(keyOf(step), step.number);
+    else if (['filed', 'reopened', 'held'].includes(step.action) && step.number) open.set(keyOf(step), step.number);
   }
   return new Map(
     [...open].map(([key, number]) => [
@@ -242,8 +256,7 @@ const keyOf = ({ component, condition }: { component: string; condition: string 
   JSON.stringify([component, condition]);
 
 /** Open now, or cleared but only after it had come back once: that one will come back again. */
-const isLive = (f: Firing) => f.outcome === 'fix' && !isCleared(f);
-const isCleared = (f: Firing): f is Firing & { clearedAt: number } => f.clearedAt !== undefined && !f.flapped;
+const isLive = (f: Firing) => f.outcome === 'fix' && (f.clearedAt === undefined || f.flapped);
 
 /** The issue of each key: the oldest open one, or else the newest closed one. */
 async function readIssues(call: Call, path: string, label: string): Promise<Map<string, Issue>> {

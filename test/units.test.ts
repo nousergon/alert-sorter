@@ -139,8 +139,8 @@ test('repeated failure messages count once per invocation within the window', (t
   const events = [failure(4, 'two'), failure(1, 'old'), failure(3, 'one'), failure(2, 'one'), failure(5, 'later')];
   const { alerts } = readUnits(file(t, { events }), 2, 4);
   assert.deepEqual(
-    alerts.map(({ at, detail }) => [at, detail.body]),
-    [[4, 'Failed invocations: 2. First: 1970-01-01T00:00:00.002Z. Newest: 1970-01-01T00:00:00.004Z.']],
+    alerts.map(({ at, detail }) => [at, detail.first_failed_at, detail.body]),
+    [[4, 2, 'Failed invocations: 2. First: 1970-01-01T00:00:00.002Z. Newest: 1970-01-01T00:00:00.004Z.']],
   );
 });
 

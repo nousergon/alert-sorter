@@ -64,6 +64,7 @@ function failuresIn(entries: Entry[], from: number, now: number): AlertRecord[] 
         severity: 'error',
         severity_raw: 'error',
         failures: count,
+        first_failed_at: first.at,
         body: `Failed invocations: ${count}. First: ${new Date(first.at).toISOString()}. Newest: ${new Date(last.at).toISOString()}.`,
       },
     });

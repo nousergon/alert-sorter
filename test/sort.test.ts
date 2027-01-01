@@ -9,7 +9,7 @@ import { type TestContext, test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
-import { type Json, readRecords } from '../src/log.ts';
+import { type Json, RunError, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts, summarize } from '../src/sort.ts';
@@ -158,9 +158,11 @@ function tracker(units?: Units) {
   const labelPosts: Json[] = [];
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
+  const live = new Map<string, string>();
   let at = 0;
   const call = async (method: string, path: string, body: Json = {}) => {
     const issue = issues[Number(/issues\/(\d+)/.exec(path)?.[1]) - 1];
+    if (issue?.locked) throw new RunError('GitHub answered 403 to PATCH');
     if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
     if (method === 'GET') return structuredClone(issues);
     if (path.endsWith('/comments')) return comments.push(body.body);
@@ -192,7 +194,7 @@ function tracker(units?: Units) {
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
     const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
-    const { steps } = await fileIssues(firings, config, {
+    const { steps, live: links } = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
       settled: new Set(settled),
@@ -200,9 +202,11 @@ function tracker(units?: Units) {
       runId: 'test',
       ...(units && { units }),
     });
+    live.clear();
+    for (const [key, link] of links) live.set(key, link);
     return steps.map(({ action, number }) => [action, number]);
   };
-  return { issues, comments, labelPosts, visit };
+  return { issues, comments, labelPosts, live, visit };
 }
 
 function serviceRun(t: TestContext, ...rows: Json[]) {
@@ -286,18 +290,10 @@ test('one failure opens two issues', async (t) => {
 });
 
 test('a failure that a later run repaired opens an issue', async (t) => {
-  const { config, folder, now, items } = serviceRun(
-    t,
-    row('mended'),
-    row('again'),
-    row('still'),
-    row('accepted'),
-    row('later'),
-  );
+  const { config, folder, now, items } = serviceRun(t, row('mended'), row('still'), row('accepted'), row('later'));
   const checks = join(folder, 'checks');
   for (const [id, hours] of [
     ['mended', 0.5],
-    ['again', 0.5],
     ['still', 2],
     ['accepted', 0.5],
     ['later', -0.5],
@@ -307,7 +303,7 @@ test('a failure that a later run repaired opens an issue', async (t) => {
     const result = id === 'accepted' ? { status: 'error', acknowledged_reason: 'known' } : { status: 'ok' };
     writeFileSync(join(checks, id, 'latest.json'), JSON.stringify({ check_id: id, ran_at, ...result }));
   }
-  const failures = ['mended', 'still', 'accepted', 'later', 'again', 'again', 'again'].map((id, run) => ({
+  const failures = ['mended', 'still', 'accepted', 'later'].map((id, run) => ({
     timestamp: now - HOUR,
     message: JSON.stringify({
       body: { UNIT: `${id}.service`, INVOCATION_ID: run, MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'x' },
@@ -316,37 +312,36 @@ test('a failure that a later run repaired opens an issue', async (t) => {
   writeFileSync(config.units, JSON.stringify({ events: failures }));
   await run({ ...config, checks }, now);
   const open = JSON.parse(readFileSync(config.report, 'utf8')).items.filter((item: Json) => item.open);
-  assert.deepEqual(open.map(({ component }: Json) => component).sort(), ['accepted', 'again', 'later', 'still']);
-  assert.equal(items().length, 5);
+  assert.deepEqual(open.map(({ component }: Json) => component).sort(), ['accepted', 'later', 'still']);
+  assert.equal(items().length, 4);
 });
 
-test('an issue stays open for a failure that a later run repaired', async () => {
-  const { visit, comments } = tracker();
-  const failure = { alert_class: 'unit_failed' };
-  const log = [fired(HOUR, 'good', failure)];
-  assert.deepEqual(await visit(1, log), [['filed', 1]]);
-  log.push(fired(2 * HOUR, 'good', { ...failure, state: 'cleared' }));
-  assert.deepEqual(await visit(3, log), [['closed', 1]]);
-  assert.deepEqual(comments, [
-    "Closed: the service's own check was good again at 1970-01-01T02:00:00.000Z, after the failure.",
-  ]);
-  assert.deepEqual(await visit(3, log), []);
-  log.push(fired(3.05 * HOUR, 'good', failure));
-  assert.deepEqual(await visit(4, log), [['reopened', 1]]);
-  assert.deepEqual(await visit(4, log.slice(0, 2)), []); // An older recovery cannot settle the new failure.
-  log.push(fired(5 * HOUR, 'good', { ...failure, state: 'cleared' }));
-  assert.deepEqual(await visit(5, log), []);
+/** The open faults of a service that failed at these hours and whose check had a good result at `worked`. */
+async function openAfter(t: TestContext, hours: number[], worked: number) {
+  const { config, folder, now } = serviceRun(t, row('good'));
+  const at = (hour: number) => now + (hour - 24) * HOUR;
+  const checks = join(folder, 'checks');
+  mkdirSync(join(checks, 'good'), { recursive: true });
+  writeFileSync(
+    join(checks, 'good', 'latest.json'),
+    JSON.stringify({ check_id: 'good', status: 'ok', ran_at: new Date(at(worked)).toISOString() }),
+  );
+  const events = hours.map((hour, run) => ({
+    timestamp: at(hour),
+    message: JSON.stringify({
+      body: { UNIT: 'good.service', INVOCATION_ID: run, MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'x' },
+    }),
+  }));
+  writeFileSync(config.units, JSON.stringify({ events }));
+  return (await run({ ...config, checks, quiet_hours: 24, max_gap_hours: 25 }, now)).open;
+}
+
+test('a service repaired yesterday gets an issue today', async (t) => {
+  assert.equal(await openAfter(t, [1, 2, 3, 4], 14), 0);
 });
 
-test('a service that failed three times loses its issue', async () => {
-  const { visit, issues } = tracker();
-  const failure = { alert_class: 'unit_failed', failures: 3 };
-  const log = [fired(HOUR, 'good', failure)];
-  assert.deepEqual(await visit(1, log), [['filed', 1]]);
-  const other = { alert_class: 'unit_failed', identity_key: 'job-2' };
-  log.push(fired(HOUR, 'good', other), fired(2 * HOUR, 'good', { ...other, state: 'cleared' }));
-  assert.deepEqual(await visit(3, log), []);
-  assert.equal(issues[0]?.state, 'open');
+test('a service that keeps failing looks repaired', async (t) => {
+  assert.equal(await openAfter(t, [1, 8, 15, 21], 21 + 5 / 60), 1);
 });
 
 test('a cleared alert hides a service failure while an open alert gets a duplicate', async (t) => {
@@ -608,6 +603,89 @@ test('a failing timer and its own failing check make one issue', async () => {
   ]);
 });
 
+const failedCheck = (hour: number, more: Json = {}) =>
+  fired(hour * HOUR, 'good', { alert_class: 'check_failed', identity_key: 'good', ...more });
+const alarm = (hour: number, more: Json = {}) => fired(hour * HOUR, 'good', { alert_class: 'alarm', ...more });
+
+test('one failed run opens two issues', async () => {
+  const { issues, visit } = tracker();
+  const log = [failedCheck(1), alarm(1)];
+  // A fault that got no issue holds nothing back.
+  assert.deepEqual(await visit(2, log, { max_new: 0 }), [
+    ['capped', undefined],
+    ['capped', undefined],
+  ]);
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [
+    ['filed', undefined],
+    ['held', undefined],
+  ]);
+  assert.deepEqual(await visit(2, log), [
+    ['filed', 1],
+    ['held', 1],
+  ]);
+  // The open issue also covers a worse fault, which is handled before its own.
+  assert.deepEqual(await visit(3, [failedCheck(1), alarm(2, { severity: 'critical' })]), [['held', 1]]);
+  assert.equal(issues.length, 1);
+});
+
+test('a fault is held back by an issue whose update failed', async () => {
+  for (const severity of ['error', 'critical']) {
+    const { issues, visit } = tracker();
+    await visit(2, [failedCheck(1)]);
+    Object.assign(issues[0] ?? {}, { locked: true });
+    assert.deepEqual(await visit(4, [failedCheck(3), alarm(3, { severity })]), [
+      ['failed', undefined],
+      ['filed', 2],
+    ]);
+  }
+});
+
+test('a dry run reports a fault that an open issue covers as undelivered', async () => {
+  const { issues, live, visit } = tracker();
+  const log = [failedCheck(1), alarm(1)];
+  await visit(2, [failedCheck(1)]);
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [['held', 1]]);
+  assert.deepEqual([...live.values()], Array(2).fill('https://github.com/org/t/issues/1'));
+  // An issue that it would only reopen is still closed.
+  Object.assign(issues[0] ?? {}, { state: 'closed', closed_at: new Date(HOUR / 2).toISOString() });
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [
+    ['reopened', 1],
+    ['held', 1],
+  ]);
+  assert.equal(live.size, 0);
+});
+
+test('a closed first issue hides the second fault', async () => {
+  const { issues, visit } = tracker();
+  await visit(2, [failedCheck(1), alarm(1)]);
+  // The first issue is still open, but its fault is gone.
+  assert.deepEqual(await visit(3, [alarm(2)]), [['filed', 2]]);
+  for (const issue of issues) Object.assign(issue, { state: 'closed', closed_at: new Date(4 * HOUR).toISOString() });
+  assert.deepEqual(await visit(6, [alarm(5), failedCheck(5)]), [
+    ['reopened', 2],
+    ['held', 2],
+  ]);
+});
+
+test('two alarms without a service share one issue', async () => {
+  const { visit } = tracker();
+  const runtime = { component_id: 'good' };
+  const registry = indexRegistry([row('good', { origin: 'manual' })]);
+  assert.deepEqual(await visit(2, [failedCheck(1, { runtime }), alarm(1, { runtime })], {}, registry), [
+    ['filed', 1],
+    ['filed', 2],
+  ]);
+});
+
+test('a finding hides the failure of its service', async () => {
+  const finding = failedCheck(1, { severity: 'warning', severity_raw: 'warning' });
+  for (const severity of ['error', 'warning'])
+    assert.deepEqual(await tracker().visit(2, [finding, alarm(1, { severity })]), [
+      ['filed', 1],
+      ['filed', 2],
+    ]);
+});
+
 test('a flood is capped with the worst alerts first, and a row the drafter would turn away gets no issue', async () => {
   const { issues, visit } = tracker();
   const flood = [fired(1, 'good', { severity: 'warning' }), fired(1, 'bad', { severity: 'critical' })];
@@ -736,9 +814,10 @@ test('a code fault and a credit limit in one check go to different outcomes', ()
 
 test("a condition's issue closes when that condition is gone while the check still fails for another", async () => {
   const { visit } = tracker();
+  const registry = indexRegistry([row('good', { origin: 'manual' })]); // a service would share one issue
   const run = async (hour: number, ranAt: number, ...conditions: string[]) => {
     const { alerts, settled } = probeResult(hour * HOUR)(ranAt * HOUR, ...conditions);
-    return visit(hour, alerts, {}, undefined, [...settled]);
+    return visit(hour, alerts, {}, registry, [...settled]);
   };
   assert.deepEqual(await run(2, 1, 'agent_failed', 'rate_limited'), [
     ['filed', 1],

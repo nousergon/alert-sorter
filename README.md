@@ -68,7 +68,7 @@ alerts:
 ```
 
 - The wait lasts through the end of `wait_until` in UTC: a run at or after 00:00 UTC the next day no longer sees the entry.
-- Until then an alert that the entry matches (by the same names as the others: the class, then the source, then the entry without a name) is `waiting`. It cannot file or update an issue. The usual closing rules still apply.
+- Until then an alert that the entry matches (by the same names as the others: the class, then the source, then the entry without a name) is `waiting`. It is never filed, and an issue it already has is neither updated nor closed by it: the issue is left as is, and closes as usual only once the alert has been quiet for `quiet_hours`.
 - A wait entry only waits: it has no `goes_to` or `action`, and any given are not used. After its date the alert is placed as if the entry were not there, so it can become a `fix` and be filed. Where no fix can be drafted (a repository that is not served), it goes to a `person` instead of `unrouted`, and the run's line lists it in `ended_waits` as `component/condition`. The caller should fail on a non-empty list, so the end of a wait is never silent.
 - `rows` in the configuration adds, by `component_id`, `alerts` entries and `alias_ids` names to rows whose own file can't be changed, such as those of a repository that is frozen until it is archived. Entries follow the row's own; names let a sender that spells the component otherwise (an alarm, a check id) find its row. The run's line lists the ones that match no row in `unused_config_rows`; delete them with the repository.
 - The run's line also lists `unreached`: entries, as `component/name`, whose alert reaches nobody. Only a `fix` is filed; a `silent` alert is shown nowhere; a `stored` one is shown only on the console's fault list, which is enough for a person's alert but not for an incident. So the list holds every handled entry that is `silent`, and every `incident` entry that is `stored`. Send it, or let it be filed as a fix. The caller should fail on a non-empty list.
@@ -92,14 +92,15 @@ The run reads `GITHUB_TOKEN`, which needs to write issues in the tracker (to rea
 
 With `units` set, a new issue for a systemd service or timer quotes the last 50 lines of the service's newest failed run in the full export, up to 6,000 characters. A template uses the instance that failed last. Only lines with the failure's invocation ID count, up to the time of failure. They include systemd's messages about the service if the service itself wrote output. A failure without an invocation ID or a run without service output counts as a missing log. When an issue reopens, the comment gets the new log and the labels stay as they are. If the log is missing, the issue or comment says a person has to look. The step gets `log: "missing"` and the run's line counts these filings and reopenings in `log_missing`.
 
-One component and condition has one issue:
+One component and condition has one issue. When several conditions of one component with a systemd service are open, the first one's issue holds the others back from being filed or reopened, for as long as its own alert is open too. An issue whose write failed in this run holds nothing back. Issues that are already open stay. A finding (only warnings, raised by a check) is no failed service: it is never held back this way and holds nothing back.
 
 | Step        | When                                                                                                                         |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                        |
 | `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over         |
-| `closed`    | Quiet for `quiet_hours`, or every `unit_failed` firing cleared after the service's own check passed again and none came back |
-| `held`      | An unreadable or unplaced alert may be this one, or a check that raised it lacks a timely result that settles it             |
+| `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, has a result in time that no longer raises it    |
+| `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
+| `held`      | It would be filed or reopened, but another open issue covers its service: the reason names that issue                        |
 | `reopened`  | It fired again after its issue was closed                                                                                    |
 | `ruled_out` | It fired again, but a person closed its issue as not planned or as a duplicate                                               |
 | `refused`   | Its `source_paths` name no file or more than `max_files`, or an issue can't hold them: the reason says which                 |
@@ -123,7 +124,7 @@ Optional sources and catalog settings:
 - `receipts`: a folder where the caller copies the handler's Telegram receipts. A missing folder fails the run. For each matching receipt, `sent_to.telegram` is `true` for accepted, `false` for rejected and `null` for an unreadable or unsettled receipt. Only `true` counts as delivered. Other channels stay as the sender reported them. With no receipt or no `receipts` setting, all the sender's channels stay unchanged.
 - `catalog`: a folder that gets the run's catalog files, `faults.ndjson`, `events.ndjson` and `run.json`, for the loader (`nousergon_lib.alerts_catalog` in nousergon-lib, which owns the tables and how a run is loaded). Their fields, the upload layout and the compatibility rule are the contract in [docs/catalog-format.md](docs/catalog-format.md), which a test holds the writer to.
 
-The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person`, `unrouted` or `fix-alert`, which have no destination yet. It also counts `unrouted` and `unmatched` senders. A dry run opens no issue, so its `fix` faults count too. A failed catalog write fails the run.
+The run's line gives `undelivered`: open faults whose treatment reaches no one, because no issue is open for a `fix`, no page is known for an `incident`, or the treatment is `person`, `unrouted` or `fix-alert`, which have no destination yet. It also counts `unrouted` and `unmatched` senders. A dry run opens no issue, so its `fix` faults count too, unless an issue that is already open covers them. A failed catalog write fails the run.
 
 ## Event handler
 
