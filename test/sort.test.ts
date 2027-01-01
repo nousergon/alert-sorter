@@ -202,7 +202,7 @@ function tracker(units?: Units) {
     });
     return steps.map(({ action, number }) => [action, number]);
   };
-  return { issues, comments, labelPosts, visit };
+  return { issues, comments, labelPosts, visit, call };
 }
 
 function serviceRun(t: TestContext, ...rows: Json[]) {
@@ -593,6 +593,67 @@ test('a flood is capped with the worst alerts first, and a row the drafter would
     assert.deepEqual(await paths(...wrong), [['refused', undefined]], wrong.join());
   assert.deepEqual(await paths('src/pack'), [['filed', 2]]);
   assert.match(String(issues[1]?.body), /- `src\/pack\/a.py`\n- `src\/pack\/b.py`\n\n/);
+});
+
+test('a fault without a repair stays unseen', async (t) => {
+  const { config, now, fail, items } = serviceRun(
+    t,
+    row('wide', { source_paths: ['src'] }),
+    row('gone', { source_paths: ['missing'] }),
+    row('alert-sorter'),
+  );
+  fail('wide.service', 'gone.service');
+  const { call, issues } = tracker();
+  const token = process.env.GITHUB_TOKEN;
+  t.after(() => {
+    if (token === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = token;
+  });
+  process.env.GITHUB_TOKEN = 'test';
+  let trees = 0;
+  let truncated = false;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.includes('/git/trees/')) {
+      trees++;
+      if (truncated) return Response.json({ tree: [], truncated: true });
+    }
+    return Response.json(await call(String(init.method), url, JSON.parse(String(init.body ?? '{}'))));
+  });
+  const settings = {
+    ...config,
+    issues: { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false },
+  };
+  const warning = () => items().filter(([, condition]: string[]) => condition === 'repair_refused');
+  await run(settings, now);
+  assert.equal(trees, 1);
+  assert.deepEqual(warning(), [['alert-sorter', 'repair_refused', 'fix']]);
+  const report = JSON.parse(readFileSync(config.report, 'utf8'));
+  const { alerts } = report.items.find((item: Json) => item.condition === 'repair_refused');
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].severity, 'warning');
+  assert.deepEqual(alerts[0].message.split('\n').sort(), [
+    'gone/unit_failed: a source path in its registry row names no file',
+    'wide/unit_failed: its source_paths name 3 files, more than 2',
+  ]);
+  await run(settings, now);
+  assert.equal(issues.length, 1);
+  assert.match(String(issues[0]?.title), /repair_refused/);
+
+  truncated = true;
+  const later = now + config.quiet_hours * HOUR;
+  const units = JSON.parse(readFileSync(config.units, 'utf8'));
+  for (const event of units.events) event.timestamp = later;
+  writeFileSync(config.units, JSON.stringify(units));
+  assert.deepEqual((await run(settings, later)).issues, { failed: 2, held: 1 });
+  assert.deepEqual(JSON.parse(readFileSync(join(config.catalog, 'run.json'), 'utf8')).clears, []);
+  assert.equal(warning().length, 0);
+  truncated = false;
+  for (const id of ['wide', 'gone']) writeFileSync(join(config.registry, `${id}.yaml`), JSON.stringify(row(id)));
+  await run(settings, later);
+  assert.equal(warning().length, 0);
+  assert.deepEqual(JSON.parse(readFileSync(join(config.catalog, 'run.json'), 'utf8')).clears, [
+    { component: 'alert-sorter', condition: 'repair_refused', cleared_at: new Date(later).toISOString() },
+  ]);
 });
 
 test('a drafted issue exposes the names of alarms without a row', async () => {

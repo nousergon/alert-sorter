@@ -4,6 +4,8 @@ import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
 import { UNIT_FAILED, UNREADABLE_UNIT_LOG, type Units } from './units.ts';
 
+export const REPAIR_REFUSED = 'repair_refused';
+
 export interface IssueConfig {
   /** `owner/name` of the repository that gets the issues; the components' repositories have the same owner. */
   readonly tracker: string;
@@ -88,7 +90,17 @@ export async function fileIssues(
     call,
     runId,
     units,
-  }: { units?: Units; now: number; quiet: number; settled: ReadonlySet<string>; call: Call; runId: string },
+    onRefusals,
+  }: {
+    units?: Units;
+    now: number;
+    quiet: number;
+    settled: ReadonlySet<string>;
+    call: Call;
+    runId: string;
+    /** Include the sorter's warning or clear and return the resulting firings. */
+    onRefusals?: (lines: string[]) => readonly Firing[];
+  },
 ): Promise<{ steps: IssueStep[]; live: Map<string, string> }> {
   const [label] = config.labels;
   const owner = config.tracker.split('/')[0];
@@ -121,9 +133,9 @@ export async function fileIssues(
   // The most severe first, so that the cap never holds those back.
   const rank = (group: readonly Firing[]) => Math.max(...group.map((f) => SEVERITIES.indexOf(f.severity)));
   const groups = Map.groupBy(firings.filter(isLive), keyOf);
-  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
+  const fileGroup = async (group: Firing[]) => {
     const [first] = group;
-    if (!first) continue;
+    if (!first) return;
     const { component, condition } = first;
     const issue = known.get(keyOf(first));
     // An older result of a second check must not move the time back: the issue would look quiet too early.
@@ -182,6 +194,18 @@ export async function fileIssues(
       });
       return { action: 'reopened', number, ...missing };
     });
+  };
+  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) await fileGroup(group);
+
+  // File the sorter's warning once, under the same cap and before closing quiet issues.
+  const incomplete = (await Promise.allSettled(trees.values())).some((tree) => tree.status === 'rejected');
+  if (onRefusals) {
+    const lines = steps
+      .filter(({ action }) => action === 'refused')
+      .map(({ component, condition, reason }) => `${inline(component)}/${inline(condition)}: ${reason}`);
+    if (lines.length || !incomplete) firings = onRefusals(lines);
+    const extra = firings.filter((f) => isLive(f) && !groups.has(keyOf(f)));
+    for (const group of Map.groupBy(extra, keyOf).values()) await fileGroup(group);
   }
 
   const present = new Set(firings.map(keyOf));
@@ -191,6 +215,8 @@ export async function fileIssues(
   for (const [key, { number, open, state, body }] of known) {
     if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
+      if (incomplete && state.condition === REPAIR_REFUSED)
+        return { action: 'held', number, reason: 'a repository file list could not be read' };
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
       // A result that is missing says nothing, and the alert log doesn't cover it.
