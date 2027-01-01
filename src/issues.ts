@@ -17,8 +17,6 @@ export interface IssueConfig {
   readonly dry_run: boolean;
 }
 
-export const REPAIR_REFUSED = 'repair_refused';
-
 type Action = 'filed' | 'updated' | 'reopened' | 'closed' | 'ruled_out' | 'refused' | 'capped' | 'held' | 'failed';
 
 export interface IssueStep {
@@ -90,17 +88,7 @@ export async function fileIssues(
     call,
     runId,
     units,
-    reportRefusals,
-  }: {
-    units?: Units;
-    now: number;
-    quiet: number;
-    settled: ReadonlySet<string>;
-    call: Call;
-    runId: string;
-    /** An empty list clears the warning. Undefined leaves it alone. */
-    reportRefusals?: (lines: string[] | undefined) => Firing | undefined;
-  },
+  }: { units?: Units; now: number; quiet: number; settled: ReadonlySet<string>; call: Call; runId: string },
 ): Promise<{ steps: IssueStep[]; live: Map<string, string> }> {
   const [label] = config.labels;
   const owner = config.tracker.split('/')[0];
@@ -133,9 +121,9 @@ export async function fileIssues(
   // The most severe first, so that the cap never holds those back.
   const rank = (group: readonly Firing[]) => Math.max(...group.map((f) => SEVERITIES.indexOf(f.severity)));
   const groups = Map.groupBy(firings.filter(isLive), keyOf);
-  const file = async (group: Firing[]) => {
+  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
     const [first] = group;
-    if (!first) return;
+    if (!first) continue;
     const { component, condition } = first;
     const issue = known.get(keyOf(first));
     // An older result of a second check must not move the time back: the issue would look quiet too early.
@@ -194,33 +182,16 @@ export async function fileIssues(
       });
       return { action: 'reopened', number, ...missing };
     });
-  };
-  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) await file(group);
+  }
 
   const present = new Set(firings.map(keyOf));
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
   if (doubts.has(UNREADABLE_UNIT_LOG)) doubts.add(UNIT_FAILED);
-  const unplaced = doubts.has('unnamed') || doubts.has('unreadable record');
-  const incomplete =
-    unplaced ||
-    doubts.has(UNREADABLE_UNIT_LOG) ||
-    (await Promise.allSettled(trees.values())).some((tree) => tree.status === 'rejected');
-  if (incomplete) doubts.add(REPAIR_REFUSED);
-  // File the sorter's own warning last, with the same trees and cap, without reporting it recursively.
-  const refused = steps
-    .filter((step) => step.action === 'refused')
-    .map(({ component, condition, reason }) => `${inline(component)}/${inline(condition)}: ${reason}`);
-  const warning = reportRefusals?.(incomplete && !refused.length ? undefined : refused);
-  if (warning) {
-    const key = keyOf(warning);
-    present.add(key);
-    if (isLive(warning) && !groups.has(key)) await file([warning]);
-  }
   for (const [key, { number, open, state, body }] of known) {
     if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
-      if (unplaced || doubts.has(state.condition))
+      if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
       // A result that is missing says nothing, and the alert log doesn't cover it.
       if (

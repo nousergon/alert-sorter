@@ -5,7 +5,7 @@ import { clearRows, eventRows, faultRows, tagged, undelivered, writeCatalog } fr
 import { readChecks } from './checks.ts';
 import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
-import { fileIssues, github, type IssueConfig, REPAIR_REFUSED } from './issues.ts';
+import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { type AlertRecord, isObject, type Json, RunError, readWindow } from './log.ts';
 import { type Registry, type RowAddition, readRegistry, rowsOf, runtimeKey, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
@@ -144,11 +144,11 @@ export function sortingRules(config: Config, now: number): Rules {
   };
 }
 
-function sorterAlert(condition: string, names: string[], now: number) {
+function alarmOwnership(names: string[], now: number) {
   const detail = {
     runtime: { component_id: 'alert-sorter' },
-    alert_class: condition,
-    identity_key: condition,
+    alert_class: ALARM_WITHOUT_ROW,
+    identity_key: ALARM_WITHOUT_ROW,
   };
   if (!names.length) return [{ at: now, detail: { ...detail, state: 'cleared' } }];
   return tagged('checks', [
@@ -197,7 +197,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...tagged('checks', checks.alerts),
     ...tagged('incidents', incidents.alerts),
     ...(alarms?.records ?? []),
-    ...(withoutRow ? sorterAlert(ALARM_WITHOUT_ROW, withoutRow, now) : []),
+    ...(withoutRow ? alarmOwnership(withoutRow, now) : []),
     ...crucible,
     // A clear has no event of its own: it only ends the episode it comes after.
     ...checks.clears,
@@ -221,10 +221,9 @@ export async function run(config: Config, now: number): Promise<Json> {
       sorted = sortAlerts(read, registry, rules);
     }
   }
-  const { firings, informational, observed } = sorted;
+  const { firings, informational, observed, unmatched } = sorted;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
   const events = eventRows(observed, config.receipts);
-  let deferQuiet = units?.readable === false;
   const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
         now,
@@ -233,18 +232,6 @@ export async function run(config: Config, now: number): Promise<Json> {
         runId,
         call: github(),
         ...(units && { units: units.log }),
-        reportRefusals(lines) {
-          if (!lines) {
-            deferQuiet = true;
-            return undefined;
-          }
-          const alert = sortAlerts(sorterAlert(REPAIR_REFUSED, lines, now), registry, rules);
-          events.push(...eventRows(alert.observed)); // A warning created here has no delivery receipt.
-          observed.push(...alert.observed);
-          firings.push(...alert.firings);
-          sorted.unmatched += alert.unmatched;
-          return alert.firings[0];
-        },
       })
     : { steps: [], live: new Map<string, string>() };
   const faults = faultRows(observed, live);
@@ -253,7 +240,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     run_id: runId,
     run_at: new Date(now).toISOString(),
     // The loader has one quiet cutoff for all sources. Defer quiet closes until the copy is complete.
-    window_start: new Date(deferQuiet ? 0 : now - quiet).toISOString(),
+    window_start: new Date(units?.readable === false ? 0 : now - quiet).toISOString(),
     clears: clearRows(observed),
   };
   if (config.catalog) writeCatalog(config.catalog, window, events, faults);
@@ -279,7 +266,7 @@ export async function run(config: Config, now: number): Promise<Json> {
     person: count('person'),
     unrouted: count('unrouted'),
     // Senders that no registry row matched, by their own name.
-    unmatched: sorted.unmatched,
+    unmatched,
     unused_config_rows: unused,
     // A person's alert that the send gate keeps from everyone: it must be sent, or be filed as a fix.
     unreached: unreached(rows),
