@@ -9,7 +9,7 @@ import { type TestContext, test } from 'node:test';
 import { readChecks } from '../src/checks.ts';
 import { INCIDENT_ROW, readIncidents } from '../src/incidents.ts';
 import { fileIssues, type IssueConfig } from '../src/issues.ts';
-import { type Json, readRecords } from '../src/log.ts';
+import { type Json, RunError, readRecords } from '../src/log.ts';
 import { parseConfig, run } from '../src/main.ts';
 import { indexRegistry } from '../src/registry.ts';
 import { sortAlerts, summarize } from '../src/sort.ts';
@@ -158,9 +158,11 @@ function tracker(units?: Units) {
   const labelPosts: Json[] = [];
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
+  const live = new Map<string, string>();
   let at = 0;
   const call = async (method: string, path: string, body: Json = {}) => {
     const issue = issues[Number(/issues\/(\d+)/.exec(path)?.[1]) - 1];
+    if (issue?.locked) throw new RunError('GitHub answered 403 to PATCH');
     if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
     if (method === 'GET') return structuredClone(issues);
     if (path.endsWith('/comments')) return comments.push(body.body);
@@ -192,7 +194,7 @@ function tracker(units?: Units) {
     const config = { tracker: 'org/t', labels: ['alert'], max_new: 9, max_files: 2, dry_run: false, ...more };
     const window = records.filter((record) => record.at > at - 24 * HOUR && record.at <= at);
     const { firings } = sortAlerts(window, registry, { ...sorting, now: at });
-    const { steps } = await fileIssues(firings, config, {
+    const { steps, live: links } = await fileIssues(firings, config, {
       now: at,
       quiet: 24 * HOUR,
       settled: new Set(settled),
@@ -200,9 +202,11 @@ function tracker(units?: Units) {
       runId: 'test',
       ...(units && { units }),
     });
+    live.clear();
+    for (const [key, link] of links) live.set(key, link);
     return steps.map(({ action, number }) => [action, number]);
   };
-  return { issues, comments, labelPosts, visit };
+  return { issues, comments, labelPosts, live, visit };
 }
 
 function serviceRun(t: TestContext, ...rows: Json[]) {
@@ -602,6 +606,33 @@ test('one failed run opens two issues', async () => {
   // The open issue also covers a worse fault, which is handled before its own.
   assert.deepEqual(await visit(3, [failedCheck(1), alarm(2, { severity: 'critical' })]), [['held', 1]]);
   assert.equal(issues.length, 1);
+});
+
+test('a fault is held back by an issue whose update failed', async () => {
+  for (const severity of ['error', 'critical']) {
+    const { issues, visit } = tracker();
+    await visit(2, [failedCheck(1)]);
+    Object.assign(issues[0] ?? {}, { locked: true });
+    assert.deepEqual(await visit(4, [failedCheck(3), alarm(3, { severity })]), [
+      ['failed', undefined],
+      ['filed', 2],
+    ]);
+  }
+});
+
+test('a dry run reports a fault that an open issue covers as undelivered', async () => {
+  const { issues, live, visit } = tracker();
+  const log = [failedCheck(1), alarm(1)];
+  await visit(2, [failedCheck(1)]);
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [['held', 1]]);
+  assert.deepEqual([...live.values()], Array(2).fill('https://github.com/org/t/issues/1'));
+  // An issue that it would only reopen is still closed.
+  Object.assign(issues[0] ?? {}, { state: 'closed', closed_at: new Date(HOUR / 2).toISOString() });
+  assert.deepEqual(await visit(2, log, { dry_run: true }), [
+    ['reopened', 1],
+    ['held', 1],
+  ]);
+  assert.equal(live.size, 0);
 });
 
 test('a closed first issue hides the second fault', async () => {

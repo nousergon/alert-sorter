@@ -130,12 +130,9 @@ export async function fileIssues(
     group[0]?.unit && !isFinding(group) ? JSON.stringify([group[0].component, group[0].unit]) : undefined;
   /** The open issue of each failed service. A dry run has no number for one that it would file. */
   const covered = new Map<string, number | undefined>();
-  for (const [key, group] of groups) {
-    const issue = known.get(key);
-    const service = serviceOf(group);
-    if (issue?.open && service && !covered.has(service)) covered.set(service, issue.number);
-  }
-  for (const group of [...groups.values()].sort((a, b) => rank(b) - rank(a))) {
+  // Open issues go before all others: one covers its service only once its own update has worked.
+  const isOpen = (group: readonly Firing[]) => Number(group.some((f) => known.get(keyOf(f))?.open));
+  for (const group of [...groups.values()].sort((a, b) => isOpen(b) - isOpen(a) || rank(b) - rank(a))) {
     const [first] = group;
     if (!first) continue;
     const { component, condition } = first;
@@ -180,15 +177,16 @@ export async function fileIssues(
         const body = renderBody(repo, group, first, files, state, section);
         const created = await write('POST', path, { title, body, labels: labelsForFiring() });
         const number = isObject(created) ? Number(created.number) : undefined;
-        if (service) covered.set(service, number);
+        if (service && (number || config.dry_run)) covered.set(service, number);
         return { action: 'filed', title, body, ...missing, ...(number && { number }) };
       }
       const { number } = issue;
       const body = issue.body.replace(STATE, () => renderState(state));
       if (issue.open) {
-        if (last <= issue.state.last && (checks?.length ?? 0) <= before.length) return undefined;
-        await write('PATCH', `${path}/${number}`, { body });
-        return { action: 'updated', number };
+        const same = last <= issue.state.last && (checks?.length ?? 0) <= before.length;
+        if (!same) await write('PATCH', `${path}/${number}`, { body });
+        if (service && !covered.has(service)) covered.set(service, number);
+        return same ? undefined : { action: 'updated', number };
       }
       if (issue.ruledOut) return { action: 'ruled_out', number };
       if (Date.parse(last) <= issue.closedAt) return undefined;
@@ -236,11 +234,13 @@ export async function fileIssues(
 
 /**
  * The address of each key's open issue after this run, its own or the one that covers its service.
- * A dry run opens, reopens and closes nothing.
+ * A dry run opens, reopens and closes nothing, so there only an issue that was open before covers anything.
  */
 function liveIssues(known: ReadonlyMap<string, Issue>, steps: readonly IssueStep[], config: IssueConfig) {
   const open = new Map([...known].filter(([, issue]) => issue.open).map(([key, { number }]) => [key, number]));
-  for (const step of config.dry_run ? [] : steps) {
+  const before = new Set(open.values());
+  for (const step of steps) {
+    if (config.dry_run && !(step.action === 'held' && step.number && before.has(step.number))) continue;
     if (step.action === 'closed') open.delete(keyOf(step));
     else if (['filed', 'reopened', 'held'].includes(step.action) && step.number) open.set(keyOf(step), step.number);
   }
