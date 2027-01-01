@@ -6,8 +6,8 @@ import { readChecks } from './checks.ts';
 import { readCrucible } from './crucible.ts';
 import { INCIDENT_ROW, readIncidents } from './incidents.ts';
 import { fileIssues, github, type IssueConfig } from './issues.ts';
-import { isObject, type Json, RunError, readWindow } from './log.ts';
-import { type RowAddition, readRegistry, rowsOf, runtimeKey, unreached } from './registry.ts';
+import { type AlertRecord, isObject, type Json, RunError, readWindow } from './log.ts';
+import { type Registry, type RowAddition, readRegistry, rowsOf, runtimeKey, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
 import { readUnits } from './units.ts';
 
@@ -152,6 +152,19 @@ function alarmOwnership(names: string[], now: number) {
   ]);
 }
 
+/** A service that fails this often within the window needs a repair, even when its last run was good. */
+const REPEATED = 3;
+
+/** A clear for each failed service whose own check has a good result from after the failure: a later run worked. */
+function recovered(failures: readonly AlertRecord[], good: ReadonlyMap<string, number>, registry: Registry) {
+  return failures.flatMap(({ at, detail }) => {
+    const rows = rowsOf(registry, runtimeKey(detail));
+    const worked = rows.length === 1 && rows[0] ? good.get(rows[0].id) : undefined;
+    if (worked === undefined || worked <= at || Number(detail.failures) >= REPEATED) return [];
+    return [{ at: worked, detail: { ...detail, state: 'cleared' } }];
+  });
+}
+
 export async function run(config: Config, now: number): Promise<Json> {
   rmSync(config.report, { force: true }); // a failed run must not leave an older report
   const quiet = config.quiet_hours * HOUR;
@@ -165,7 +178,7 @@ export async function run(config: Config, now: number): Promise<Json> {
   const registry = config.incidents ? new Map([...rows, INCIDENT_ROW]) : rows;
   const checks = config.checks
     ? readChecks(config.checks, now)
-    : { alerts: [], settled: new Set<string>(), clears: [] };
+    : { alerts: [], settled: new Set<string>(), clears: [], good: new Map<string, number>() };
   const incidents = config.incidents
     ? readIncidents(config.incidents, now, config.max_gap_hours * HOUR)
     : { alerts: [], open: undefined, clears: [] };
@@ -199,7 +212,7 @@ export async function run(config: Config, now: number): Promise<Json> {
       return !open.has(matches.length === 1 && matches[0] ? matches[0].id : key);
     });
     if (extra.length) {
-      read.push(...tagged('units', extra));
+      read.push(...tagged('units', extra), ...recovered(extra, checks.good, registry));
       read.sort((a, b) => a.at - b.at);
       sorted = sortAlerts(read, registry, rules);
     }
