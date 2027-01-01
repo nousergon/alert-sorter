@@ -249,7 +249,7 @@ export async function run(config: Config, now: number): Promise<Json> {
   const summary = {
     run_id: runId,
     step: 'sort',
-    outcome: steps.some(({ action }) => action === 'failed') ? 'failed' : 'ok',
+    outcome: steps.some(({ action }) => action === 'failed' || action === 'refused') ? 'failed' : 'ok',
     records: records.length,
     unreadable,
     checks: checks.alerts.length,

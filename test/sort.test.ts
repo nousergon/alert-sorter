@@ -798,7 +798,8 @@ test('a run fails without proof that the log was written, on a refused issue or 
   const { detail } = fired(0, 'good');
   const line = (extra: Json) => JSON.stringify({ time: '2026-01-01T23:00:00Z', detail: extra });
   const probe = line({ origin: 'probe', severity: 'info', severity_raw: 'info' });
-  writeFileSync(join(log, 'dt=2026-01-01', 'a'), `${probe}${line(detail)}{"time":`);
+  const input = join(log, 'dt=2026-01-01', 'a');
+  writeFileSync(input, `${probe}${line(detail)}{"time":`);
   mkdirSync(join(folder, 'registry'));
   writeFileSync(join(folder, 'registry', 'good.yaml'), JSON.stringify(row('good')));
   const settings = {
@@ -863,12 +864,30 @@ test('a run fails without proof that the log was written, on a refused issue or 
   const units = join(folder, 'events.json');
   writeFileSync(units, JSON.stringify({ events: [] }));
   const dry = { ...issues, person_labels: ['review'], dry_run: true };
-  const missing = await run(parseConfig(JSON.stringify({ ...settings, units, issues: dry })), now);
+  writeFileSync(input, probe + line(detail));
+  const scheduled = parseConfig(JSON.stringify({ ...settings, units, issues: dry }));
+  const missing = await run(scheduled, now);
+  assert.equal(missing.outcome, 'ok');
   assert.equal(missing.log_missing, 1);
   assert.equal(JSON.parse(readFileSync(settings.report, 'utf8')).steps[0].log, 'missing');
   assert.equal('log_missing' in summary, false);
   const refused = await run({ ...config, issues }, now);
   assert.deepEqual([refused.outcome, refused.issues], ['failed', { failed: 1 }]);
+
+  await t.test('a file-selection refusal reports a successful scheduled run', async () => {
+    const catalog = join(folder, 'catalog');
+    const cutoff = () => Date.parse(JSON.parse(readFileSync(join(catalog, 'run.json'), 'utf8')).window_start);
+    writeFileSync(join(settings.registry, 'good.yaml'), JSON.stringify(row('good', { source_paths: ['src/gone.py'] })));
+    const result = await run({ ...scheduled, catalog }, now);
+    assert.deepEqual([result.outcome, result.issues], ['failed', { refused: 1 }]);
+    const [step] = JSON.parse(readFileSync(settings.report, 'utf8')).steps;
+    assert.equal(step.action, 'refused');
+    assert.match(step.reason, /names no file/);
+    assert.equal(cutoff(), now - settings.quiet_hours * HOUR);
+    rmSync(units);
+    await run({ ...scheduled, catalog }, now);
+    assert.equal(cutoff(), 0);
+  });
 
   writeFileSync(join(folder, 'registry', 'bad.yaml'), 'a: private: words');
   await assert.rejects(run(config, now), { message: 'registry file bad.yaml is not a readable YAML mapping' });
