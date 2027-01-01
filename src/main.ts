@@ -9,7 +9,7 @@ import { fileIssues, github, type IssueConfig } from './issues.ts';
 import { isObject, type Json, RunError, readWindow } from './log.ts';
 import { type RowAddition, readRegistry, rowsOf, unreached } from './registry.ts';
 import { type Rules, sortAlerts, summarize } from './sort.ts';
-import { readUnits, UNIT_FAILED } from './units.ts';
+import { readUnits } from './units.ts';
 
 const HOUR = 3600_000;
 
@@ -32,7 +32,7 @@ interface Config {
   incidents?: string;
   /** The cloud alarms and their history for the window, in one JSON file. Left out: not read. */
   alarms?: string;
-  /** Journal events for failures and issue text, from one filter-log-events export. */
+  /** Journal events for issues, from one filter-log-events export. */
   units?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;
@@ -186,37 +186,8 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...checks.clears,
     ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
-  const rules = sortingRules(config, now);
-  let sorted = sortAlerts(read, registry, rules);
-  const units = config.units ? readUnits(config.units, now - quiet, now) : undefined;
-  if (units?.failures.length) {
-    // Only faults still open after all clears can stand in for a failed service.
-    const open = new Set(sorted.firings.filter((f) => f.clearedAt === undefined).map((f) => f.component));
-    const failures = [];
-    for (const { unit, at, first, count } of units.failures) {
-      const key = `systemd_unit=${unit}`;
-      const matches = rowsOf(registry, key);
-      const component = matches.length === 1 ? matches[0] : undefined;
-      if (open.has(component?.id ?? key)) continue;
-      failures.push({
-        at,
-        detail: {
-          runtime: { systemd_unit: unit },
-          alert_class: UNIT_FAILED,
-          identity_key: unit,
-          severity: 'error',
-          severity_raw: 'error',
-          body: `Failed invocations: ${count}. First: ${new Date(first).toISOString()}. Newest: ${new Date(at).toISOString()}.`,
-        },
-      });
-    }
-    if (failures.length) {
-      read.push(...tagged('units', failures));
-      read.sort((a, b) => a.at - b.at);
-      sorted = sortAlerts(read, registry, rules);
-    }
-  }
-  const { firings, informational, observed, unmatched } = sorted;
+  const { firings, informational, observed, unmatched } = sortAlerts(read, registry, sortingRules(config, now));
+  const units = config.units ? readUnits(config.units) : undefined;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
   const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
