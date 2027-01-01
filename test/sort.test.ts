@@ -155,6 +155,7 @@ test('two alerts that a sender gave no identity are both kept, with their messag
 /** A tracker in memory. `at` is the end of the log; GitHub's clock is a little later. */
 function tracker(units?: Units) {
   const comments: unknown[] = [];
+  const labelPosts: Json[] = [];
   const issues: Json[] = [];
   const files = ['src/job.py', 'src/pack/a.py', 'src/pack/b.py'];
   let at = 0;
@@ -163,6 +164,12 @@ function tracker(units?: Units) {
     if (path.includes('/git/trees/')) return { tree: files.map((file) => ({ type: 'blob', path: file })) };
     if (method === 'GET') return structuredClone(issues);
     if (path.endsWith('/comments')) return comments.push(body.body);
+    if (issue && method === 'POST' && path.endsWith('/labels')) {
+      labelPosts.push({ state: issue.state, labels: body.labels });
+      assert.ok(Array.isArray(issue.labels) && Array.isArray(body.labels));
+      issue.labels = [...new Set([...issue.labels, ...body.labels])];
+      return issue.labels;
+    }
     if (issue)
       return Object.assign(
         issue,
@@ -195,7 +202,7 @@ function tracker(units?: Units) {
     });
     return steps.map(({ action, number }) => [action, number]);
   };
-  return { issues, comments, visit };
+  return { issues, comments, labelPosts, visit };
 }
 
 test('the issue quotes only the failed invocation of the service behind the timer', async (t) => {
@@ -250,24 +257,38 @@ test('a warning hides a broken check in the same issue', async () => {
   assert.deepEqual(issues[0]?.labels, issueLabels.labels);
 });
 
-test('a failed service without a log starts a repair', async () => {
+test('a fault that came back is never repaired again', async () => {
   let lines: string[] | undefined;
-  const { issues, comments, visit } = tracker(() => lines);
+  const { issues, comments, labelPosts, visit } = tracker(() => lines);
   await visit(1, [fired(0, 'good')], issueLabels);
   assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
   assert.match(String(issues[0]?.body), /The log holds nothing about this failure\. A person has to look\./);
   await visit(25, []);
   lines = ['new failure'];
-  await visit(27, [fired(26 * HOUR, 'good')], issueLabels);
+  assert.deepEqual(await visit(27, [fired(26 * HOUR, 'good')], issueLabels), [['reopened', 1]]);
+  assert.deepEqual(labelPosts, [{ state: 'closed', labels: issueLabels.labels }]);
+  assert.equal(issues[0]?.state, 'open');
   assert.match(String(comments.at(-1)), /Reopened:.*~~~text\n\| new failure\n~~~/s);
-  assert.deepEqual(issues[0]?.labels, ['alert', 'review']);
+  assert.deepEqual(issues[0]?.labels, ['alert', 'review', 'ready']);
   await visit(51, []);
   lines = undefined;
   await visit(53, [fired(52 * HOUR, 'good')], issueLabels);
+  assert.deepEqual(labelPosts[1], { state: 'closed', labels: ['alert', 'review'] });
   assert.match(
     String(comments.at(-1)),
     /Reopened:.*The log holds nothing about this failure\. A person has to look\./s,
   );
+});
+
+test('a stopped repair starts again each hour', async () => {
+  const { issues, labelPosts, visit } = tracker();
+  await visit(1, [fired(0, 'good')], issueLabels);
+  const [issue] = issues;
+  assert.ok(issue);
+  issue.labels = ['alert'];
+  assert.deepEqual(await visit(3, [fired(2 * HOUR, 'good')], issueLabels), [['updated', 1]]);
+  assert.deepEqual(labelPosts, []);
+  assert.deepEqual(issue.labels, ['alert']);
 });
 
 test('the newest log text cannot end its block or start a hidden comment', async () => {
