@@ -15,14 +15,16 @@ const SEVERITY: Record<string, string> = { attention: 'warning', error: 'error' 
  * A check that fails quietly, or stops, sends nothing to the alert log.
  * `settled` names the alerts that a check's newest result, there and in time, no longer raises:
  * `<check>` when it raises no `check_failed`, and `<check>:` for each finding condition it does not raise.
+ * `good` has each component whose own check, the one with its name, is ok and in time, with the time of that result.
  */
 export function readChecks(
   folder: string,
   now: number,
-): { alerts: AlertRecord[]; settled: Set<string>; clears: AlertRecord[] } {
+): { alerts: AlertRecord[]; settled: Set<string>; clears: AlertRecord[]; good: Map<string, number> } {
   let results = 0;
   const settled = new Set<string>();
   const clears: AlertRecord[] = [];
+  const good = new Map<string, number>();
   const alerts = readdirSync(folder)
     .sort()
     .flatMap((name) => {
@@ -40,6 +42,9 @@ export function readChecks(
       const check = text(result.check_id);
       const component = text(result.component_id) || check;
       const raised = judge(result, now);
+      // Not an accepted bad result: that one raises nothing either. One from after the log was copied may hide a newer failure.
+      const ranAt = Date.parse(text(result.ran_at));
+      if (!raised.length && check === component && ranAt <= now) good.set(component, ranAt);
       // A clear for each alert the result no longer raises, at its time: the catalog closes the episode it comes after.
       const clear = (condition: string, more: Json = {}) =>
         clears.push({
@@ -78,7 +83,7 @@ export function readChecks(
     });
   // An empty copy looks like good news.
   if (results === 0) throw new RunError('the checks folder holds no check result');
-  return { alerts, settled, clears };
+  return { alerts, settled, clears, good };
 }
 
 /** Whether an alert came from a check result: a check condition, or a finding condition of a check that ran in time. */

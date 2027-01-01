@@ -285,6 +285,41 @@ test('one failure opens two issues', async (t) => {
   assert.deepEqual(items(), [['good', 'check_failed', 'fix']]);
 });
 
+test('a failure that a later run repaired opens an issue', async (t) => {
+  const { config, folder, now, items } = serviceRun(
+    t,
+    row('mended'),
+    row('again'),
+    row('still'),
+    row('accepted'),
+    row('later'),
+  );
+  const checks = join(folder, 'checks');
+  for (const [id, hours] of [
+    ['mended', 0.5],
+    ['again', 0.5],
+    ['still', 2],
+    ['accepted', 0.5],
+    ['later', -0.5],
+  ] as const) {
+    mkdirSync(join(checks, id), { recursive: true });
+    const ran_at = new Date(now - hours * HOUR).toISOString();
+    const result = id === 'accepted' ? { status: 'error', acknowledged_reason: 'known' } : { status: 'ok' };
+    writeFileSync(join(checks, id, 'latest.json'), JSON.stringify({ check_id: id, ran_at, ...result }));
+  }
+  const failures = ['mended', 'still', 'accepted', 'later', 'again', 'again', 'again'].map((id, run) => ({
+    timestamp: now - HOUR,
+    message: JSON.stringify({
+      body: { UNIT: `${id}.service`, INVOCATION_ID: run, MESSAGE_ID: 'd9b373ed55a64feb8242e02dbe79a49c', MESSAGE: 'x' },
+    }),
+  }));
+  writeFileSync(config.units, JSON.stringify({ events: failures }));
+  await run({ ...config, checks }, now);
+  const open = JSON.parse(readFileSync(config.report, 'utf8')).items.filter((item: Json) => item.open);
+  assert.deepEqual(open.map(({ component }: Json) => component).sort(), ['accepted', 'again', 'later', 'still']);
+  assert.equal(items().length, 5);
+});
+
 test('a cleared alert hides a service failure while an open alert gets a duplicate', async (t) => {
   const { config, now, time, fail, items } = serviceRun(t, row('good'), row('bad'));
   const records = [fired(now, 'good'), fired(now, 'good', { state: 'cleared' }), fired(now, 'bad')];
