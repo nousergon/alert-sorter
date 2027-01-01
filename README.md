@@ -99,6 +99,7 @@ One component and condition has one issue. When several conditions of one compon
 | `filed`     | An alert is open, or came back after it was cleared, and has no issue                                                        |
 | `updated`   | It fired again: the issue's hidden comment gets the new time. The visible text never changes, so no work starts over         |
 | `closed`    | It has been quiet for `quiet_hours`, and each check that raised it, if any, has a result in time that no longer raises it    |
+| `closed`    | A later good check cleared every `unit_failed` firing for the issue and none flapped. The issue closes immediately           |
 | `held`      | It has been quiet, but an alert that nobody could read or place may be the same one, or one of its checks has no such result |
 | `held`      | It would be filed or reopened, but another open issue covers its service: the reason names that issue                        |
 | `reopened`  | It fired again after its issue was closed                                                                                    |

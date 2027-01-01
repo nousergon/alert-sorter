@@ -203,12 +203,20 @@ export async function fileIssues(
     });
   }
 
-  const present = new Set(firings.map(keyOf));
+  const present = Map.groupBy(firings, keyOf);
   // An alert that can't be read or placed may be the one that looks quiet.
   const doubts = new Set(firings.filter((f) => f.outcome === 'fix-alert').map((f) => f.condition));
   if (doubts.has(UNREADABLE_UNIT_LOG)) doubts.add(UNIT_FAILED);
   for (const [key, { number, open, state, body }] of known) {
-    if (!open || present.has(key) || !(now - Date.parse(state.last) >= quiet)) continue;
+    if (!open) continue;
+    const group = present.get(key);
+    let recovered: string | undefined;
+    if (group) {
+      if (state.condition !== UNIT_FAILED || !group.every(isCleared)) continue;
+      const at = Math.max(...group.map((f) => f.clearedAt));
+      if (!(at > Date.parse(state.last))) continue;
+      recovered = new Date(at).toISOString();
+    } else if (!(now - Date.parse(state.last) >= quiet)) continue;
     await attempt(state.component, state.condition, async () => {
       if (['unnamed', 'unreadable record', state.condition].some((name) => doubts.has(name)))
         return { action: 'held', number, reason: 'an alert that nobody could read or place may be this one' };
@@ -224,7 +232,9 @@ export async function fileIssues(
         body: body.replace(STATE, () => renderState({ ...state, quiet: new Date(now).toISOString() })),
       });
       await write('POST', `${path}/${number}/comments`, {
-        body: `Closed: no alert for ${quiet / 3600_000} hours, and ${state.checks ? 'each check that raised it is now good or accepted' : 'the log of that time is complete'}. It last fired at ${state.last}. It reopens if the alert fires again.`,
+        body: recovered
+          ? `Closed: the service's own check was good again at ${recovered}, after the failure.`
+          : `Closed: no alert for ${quiet / 3600_000} hours, and ${state.checks ? 'each check that raised it is now good or accepted' : 'the log of that time is complete'}. It last fired at ${state.last}. It reopens if the alert fires again.`,
       });
       return { action: 'closed', number };
     });
@@ -256,7 +266,8 @@ const keyOf = ({ component, condition }: { component: string; condition: string 
   JSON.stringify([component, condition]);
 
 /** Open now, or cleared but only after it had come back once: that one will come back again. */
-const isLive = (f: Firing) => f.outcome === 'fix' && (f.clearedAt === undefined || f.flapped);
+const isLive = (f: Firing) => f.outcome === 'fix' && !isCleared(f);
+const isCleared = (f: Firing): f is Firing & { clearedAt: number } => f.clearedAt !== undefined && !f.flapped;
 
 /** The issue of each key: the oldest open one, or else the newest closed one. */
 async function readIssues(call: Call, path: string, label: string): Promise<Map<string, Issue>> {
