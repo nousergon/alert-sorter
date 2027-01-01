@@ -5,6 +5,8 @@ import { createHandler as eventHandler } from './lambda.ts';
 import { eventTime, isObject, RunError } from './log.ts';
 import { telegram } from './telegram.ts';
 
+export const registryFilename = /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.yaml$/;
+
 async function fetchSnapshot(bucket: string, key: string) {
   const { GetObjectCommand, S3Client } = await import('@aws-sdk/client-s3');
   const { Body } = await new S3Client().send(new GetObjectCommand({ Bucket: bucket, Key: key }));
@@ -25,8 +27,7 @@ function parseSnapshot(source: string) {
   )
     throw new RunError('invalid snapshot');
   const files = Object.entries(registry_yaml).map(([name, body]) => {
-    if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.yaml$/.test(name) || typeof body !== 'string')
-      throw new RunError('invalid registry file');
+    if (!registryFilename.test(name) || typeof body !== 'string') throw new RunError('invalid registry file');
     return { name, body };
   });
   if (!files.length) throw new RunError('empty registry');

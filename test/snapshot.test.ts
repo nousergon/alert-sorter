@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,13 @@ import { handler } from '../src/lambda.ts';
 import { RunError } from '../src/log.ts';
 import { createHandler } from '../src/snapshot.ts';
 import { alarm, alert, sendIndex, writeConfig } from './lambda-fixtures.ts';
+
+function writeInputs(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [join(import.meta.dirname, '../src/write-event-inputs.ts'), ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+}
 
 function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'rules-'));
@@ -26,28 +34,29 @@ function setup(t: TestContext) {
   t.mock.method(console, 'log', (line: string) => lines.push(line));
   const path = writeConfig(root);
   const index = join(root, 'send.json');
-  const snapshot = {
-    version: 1,
-    generated_utc: '2000-01-01T00:00:00Z',
-    config: JSON.parse(readFileSync(path, 'utf8')),
-    registry_yaml: {
-      'job.yaml': readFileSync(join(root, 'job.yaml'), 'utf8'),
-      'other.yaml': 'component_id: other\n',
-    },
-    send_index: sendIndex({ late: { send: 'silent' } }),
-  };
-  writeFileSync(join(root, 'other.yaml'), snapshot.registry_yaml['other.yaml']);
-  writeFileSync(index, JSON.stringify(snapshot.send_index));
+  writeFileSync(join(root, 'other.yaml'), 'component_id: other\n');
+  writeFileSync(index, JSON.stringify(sendIndex({ late: { send: 'silent' } })));
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  const { status, stdout, stderr } = writeInputs(root, path, index);
+  assert.equal(status, 0, stderr);
+  const snapshot = JSON.parse(stdout);
   const before = readdirSync(root);
-  return { path, index, snapshot, lines, clean: () => assert.deepEqual(readdirSync(root), before) };
+  return { root, path, index, snapshot, start, lines, clean: () => assert.deepEqual(readdirSync(root), before) };
 }
 
-test('a real snapshot is refused or changes the file handler decision', async (t) => {
-  const { path, index, snapshot, lines, clean } = setup(t);
+test('the packaged writer emits a snapshot the event handler cannot use', async (t) => {
+  const { root, path, index, snapshot, start, lines, clean } = setup(t);
   const request = t.mock.method(globalThis, 'fetch', async () => new Response());
   const parameters = t.mock.method(SSMClient.prototype, 'send', async () => ({}));
   const storage = t.mock.method(S3Client.prototype, 'send', async () => ({}));
   const rules_from = snapshot.generated_utc;
+  assert.match(rules_from, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.ok(Date.parse(rules_from) >= start && Date.parse(rules_from) <= Date.now());
+  assert.deepEqual(snapshot.config, JSON.parse(readFileSync(path, 'utf8')));
+  assert.deepEqual(snapshot.send_index, JSON.parse(readFileSync(index, 'utf8')));
+  assert.deepEqual(Object.keys(snapshot.registry_yaml), ['job.yaml', 'other.yaml']);
+  for (const name of Object.keys(snapshot.registry_yaml))
+    assert.equal(snapshot.registry_yaml[name], readFileSync(join(root, name), 'utf8'));
   process.env.ALERT_SORTER_CONFIG = path;
   process.env.ALERT_SORTER_SEND_INDEX = index;
   const other = { ...alert, detail: { ...alert.detail, runtime: { component_id: 'other' } } };
@@ -68,6 +77,43 @@ test('a real snapshot is refused or changes the file handler decision', async (t
   );
   for (const call of [request, parameters, storage]) assert.equal(call.mock.callCount(), 0);
   clean();
+});
+
+test('invalid or incomplete input emits a publishable snapshot', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'private-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(mkdtempSync(join(root, 'settings-')), 'config.json');
+  const index = join(root, 'send.json');
+  function refused(...args: string[]) {
+    const { status, stdout, stderr } = writeInputs(root, ...args);
+    assert.equal(status, 1);
+    assert.equal(stdout, '');
+    assert.equal(stderr, 'Could not write event inputs\n');
+  }
+
+  writeFileSync(index, '{}');
+  for (const config of ['private{', 'null', '[]', '{}', '{"registry":" "}', '{"registry":"private"}']) {
+    writeFileSync(path, config);
+    refused(path, index);
+  }
+  writeFileSync(path, '{"registry":"."}');
+  refused(path, index);
+  const body = '\uFEFFprivate: [é\r\n';
+  writeFileSync(join(root, 'a.yaml'), body);
+  const { status, stdout } = writeInputs(root, path, index);
+  assert.equal(status, 0);
+  assert.deepEqual(JSON.parse(stdout).registry_yaml, { 'a.yaml': body });
+  refused(path);
+  refused(path, index, 'extra');
+  writeFileSync(index, '[]');
+  refused(path, index);
+  writeFileSync(index, '{}');
+  const invalid = join(root, 'bad name.yaml');
+  writeFileSync(invalid, 'private');
+  refused(path, index);
+  rmSync(invalid);
+  writeFileSync(join(root, 'b.yaml'), Buffer.from([0xff]));
+  refused(path, index);
 });
 
 test('a file name leaves the folder', async (t) => {
