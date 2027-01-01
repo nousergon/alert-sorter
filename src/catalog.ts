@@ -1,7 +1,8 @@
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AlertRecord, isObject, type Json, text } from './log.ts';
 import type { Firing, Observed, Outcome } from './sort.ts';
+import { receiptName, receiptResult } from './telegram.ts';
 
 /** One row of `alerts.event` (nousergon_lib.alerts_catalog), without `fault_id`: the loader finds the episode. */
 export interface EventRow {
@@ -16,7 +17,7 @@ export interface EventRow {
   /** The sender's run, when the record names one. */
   run_id: string | null;
   link: string | null;
-  /** The sender's delivery outcome per channel, as it gave it, such as `{"telegram": true, "sns": true}`. */
+  /** Delivery outcome per channel, such as `{"telegram": true, "sns": true}`. */
   sent_to: Json | null;
   /** Not a column: the condition of the fault it belongs to, or null for information. A folded alert names its owner's. */
   fault: string | null;
@@ -81,14 +82,29 @@ export const tagged = (source: string, records: readonly AlertRecord[]): AlertRe
         },
   );
 
+function telegramOutcome(path: string, key: string): boolean | null {
+  try {
+    const result = receiptResult(key, readFileSync(path, 'utf8'));
+    return result === 'unknown' ? null : result === 'accepted';
+  } catch {
+    return null;
+  }
+}
+
 /** Every record read, once each. */
-export function eventRows(observed: readonly Observed[]): EventRow[] {
+export function eventRows(observed: readonly Observed[], receipts?: string): EventRow[] {
+  const names = receipts && new Set(readdirSync(receipts));
   const rows = new Map<string, EventRow>();
   for (const { record, component, condition, severity, firing } of observed) {
     const { seen, detail } = record;
     if (!seen) continue;
     const key = JSON.stringify([seen.source, seen.id]);
     if (rows.has(key)) continue;
+    let sent_to = isObject(detail.channels) ? detail.channels : null;
+    if (receipts && names) {
+      const name = receiptName(key);
+      if (names.has(name)) sent_to = { ...sent_to, telegram: telegramOutcome(join(receipts, name), key) };
+    }
     rows.set(key, {
       source: seen.source,
       source_id: seen.id,
@@ -99,7 +115,7 @@ export function eventRows(observed: readonly Observed[]): EventRow[] {
       text: text(detail.body),
       run_id: text(detail.run_id) || null,
       link: seen.link ?? null,
-      sent_to: isObject(detail.channels) ? detail.channels : null,
+      sent_to,
       fault: firing?.condition ?? null,
     });
   }

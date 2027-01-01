@@ -3,10 +3,24 @@ import { createDelivery, type Receipt } from './alarm-delivery.ts';
 import { eventTime, isObject, RunError } from './log.ts';
 import { readParameter } from './parameter.ts';
 
+export const receiptName = (key: string) => `${hash('sha256', key)}.json`;
+
+export function receiptResult(key: string, source: string): Receipt {
+  const saved: unknown = JSON.parse(source);
+  if (
+    isObject(saved) &&
+    saved.key === key &&
+    Number.isFinite(eventTime(saved.time)) &&
+    (saved.result === 'accepted' || saved.result === 'rejected')
+  )
+    return saved.result;
+  return 'unknown';
+}
+
 async function receipts(Bucket: string, prefix: string) {
   const { GetObjectCommand, PutObjectCommand, S3Client } = await import('@aws-sdk/client-s3');
   const client = new S3Client();
-  const location = (key: string) => ({ Bucket, Key: `${prefix}/${hash('sha256', key)}.json` });
+  const location = (key: string) => ({ Bucket, Key: `${prefix}/${receiptName(key)}` });
 
   async function write(key: string, result: Receipt | null) {
     await client.send(
@@ -29,14 +43,7 @@ async function receipts(Bucket: string, prefix: string) {
     try {
       const { Body } = await client.send(new GetObjectCommand(location(key)));
       if (!Body) return 'unknown';
-      const saved: unknown = JSON.parse(await Body.transformToString());
-      if (
-        isObject(saved) &&
-        saved.key === key &&
-        Number.isFinite(eventTime(saved.time)) &&
-        (saved.result === 'accepted' || saved.result === 'rejected')
-      )
-        return saved.result;
+      return receiptResult(key, await Body.transformToString());
     } catch {
       // An existing claim may already have sent the message.
     }

@@ -38,6 +38,8 @@ interface Config {
   crucible?: string;
   /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
   catalog?: string;
+  /** A local copy of the handler's Telegram receipts. */
+  receipts?: string;
   /** Left out: report only. */
   issues?: IssueConfig;
 }
@@ -59,6 +61,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   units: 'string',
   crucible: 'string',
   catalog: 'string',
+  receipts: 'string',
   issues: {
     tracker: 'string',
     labels: 'list',
@@ -76,6 +79,7 @@ const OPTIONAL = [
   'alarms',
   'crucible',
   'catalog',
+  'receipts',
   'issues',
   'units',
   'person_labels',
@@ -219,6 +223,7 @@ export async function run(config: Config, now: number): Promise<Json> {
   }
   const { firings, informational, observed, unmatched } = sorted;
   const runId = `alert-sorter:${new Date(now).toISOString()}`;
+  const events = eventRows(observed, config.receipts);
   const { steps, live } = config.issues
     ? await fileIssues(firings, config.issues, {
         now,
@@ -229,7 +234,6 @@ export async function run(config: Config, now: number): Promise<Json> {
         ...(units && { units: units.log }),
       })
     : { steps: [], live: new Map<string, string>() };
-  const events = eventRows(observed);
   const faults = faultRows(observed, live);
   // A failed write fails the run: a catalog that silently stops looks like a quiet fleet.
   const window = {
