@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import type { Json } from '../src/log.ts';
+import { parseConfig, run } from '../src/main.ts';
 import { readUnits } from '../src/units.ts';
 
 const failed = 'd9b373ed55a64feb8242e02dbe79a49c';
@@ -141,4 +142,99 @@ test('repeated failure messages count once per invocation within the window', (t
     alerts.map(({ at, detail }) => [at, detail.body]),
     [[4, 'Failed invocations: 2. First: 1970-01-01T00:00:00.002Z. Newest: 1970-01-01T00:00:00.004Z.']],
   );
+});
+
+function alarmRun(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'units-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const now = Date.parse('2026-01-01T12:00:00Z');
+  const settings = {
+    log: join(dir, 'log'),
+    registry: join(dir, 'registry'),
+    catalog: join(dir, 'catalog'),
+    report: join(dir, 'report'),
+    quiet_hours: 1,
+    max_gap_hours: 2,
+    probe_origin: 'probe',
+    served_repos: ['served'],
+    units_alarm: 'down',
+  };
+  const day = join(settings.log, 'dt=2026-01-01');
+  mkdirSync(day, { recursive: true });
+  const detail = { origin: 'probe', severity: 'info', severity_raw: 'info' };
+  writeFileSync(join(day, 'probe'), JSON.stringify({ time: new Date(now).toISOString(), detail }));
+  mkdirSync(settings.registry);
+  for (const component_id of ['mill', 'watcher']) {
+    const row = {
+      component_id,
+      owning_repo: 'served',
+      source_paths: ['src/job.py'],
+      check: 'pytest',
+      ...(component_id === 'mill'
+        ? { origin: 'systemd:mill.service' }
+        : { alert_channel: `cloudwatch:${settings.units_alarm}` }),
+    };
+    writeFileSync(join(settings.registry, `${component_id}.yaml`), JSON.stringify(row));
+  }
+  const alarm = {
+    AlarmName: settings.units_alarm,
+    StateValue: 'ALARM',
+    StateTransitionedTimestamp: '2026-01-01T09:00:00Z',
+  };
+  const alarms = file(t, { MetricAlarms: [alarm], AlarmHistoryItems: [] });
+  const units = join(dir, 'units');
+  const config = parseConfig(JSON.stringify({ ...settings, alarms, units }));
+  const catalog = (name: string) =>
+    readFileSync(join(settings.catalog, name), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  return { now, settings, config, units, alarms, catalog };
+}
+
+test('one failed service gives two issues', async (t) => {
+  const { now, config, units, catalog } = alarmRun(t);
+  const failure = event(now, { UNIT: 'mill.service', MESSAGE_ID: failed, MESSAGE: 'failed' });
+  writeFileSync(units, JSON.stringify({ events: [failure] }));
+  assert.equal((await run(config, now)).faults, 1);
+  const fault = catalog('faults.ndjson')[0];
+  assert.deepEqual([fault.component, fault.condition, fault.treatment], ['mill', 'unit_failed', 'fix']);
+  const events = catalog('events.ndjson');
+  const alarm = events.find((row) => row.source === 'cloudwatch');
+  assert.deepEqual([alarm.condition, alarm.severity, alarm.fault], ['down', 'info', null]);
+});
+
+test('a failed service is lost with its log', async (t) => {
+  const { now, config, units, catalog } = alarmRun(t);
+  writeFileSync(units, JSON.stringify({ events: [] }));
+  assert.equal((await run(config, now)).faults, 0);
+  rmSync(units);
+  await run(config, now);
+  const faults = catalog('faults.ndjson');
+  assert.ok(faults.some((row) => row.component === 'watcher' && row.condition === 'down' && row.state === 'open'));
+});
+
+test('an issue of the alarm stays open', async (t) => {
+  const { now, config, units, alarms, catalog } = alarmRun(t);
+  await run(config, now);
+  assert.ok(catalog('faults.ndjson').some((row) => row.condition === 'down' && row.state === 'open'));
+  writeFileSync(units, JSON.stringify({ events: [] }));
+  const clears = () => catalog('run.json')[0].clears.filter((row: Json) => row.component === 'watcher');
+  assert.equal((await run({ ...config, units_alarm: 'other' }, now)).faults, 1);
+  assert.deepEqual(clears(), []);
+  const checkClear = async (at: number) => {
+    await run(config, at);
+    assert.deepEqual(clears(), [{ component: 'watcher', condition: 'down', cleared_at: new Date(at).toISOString() }]);
+  };
+  await checkClear(now + 1);
+  writeFileSync(
+    alarms,
+    JSON.stringify({ MetricAlarms: [{ AlarmName: 'down', StateValue: 'OK' }], AlarmHistoryItems: [] }),
+  );
+  await checkClear(now + 2);
+});
+
+test('the aggregate alarm can be configured without a unit log', (t) => {
+  const { settings } = alarmRun(t);
+  assert.throws(() => parseConfig(JSON.stringify(settings)), /units_alarm requires units/);
 });

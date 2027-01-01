@@ -34,6 +34,7 @@ interface Config {
   alarms?: string;
   /** Journal events for service failures and issue text, from one filter-log-events export. */
   units?: string;
+  units_alarm?: string;
   /** A folder of Crucible's alert records. Left out: not read. */
   crucible?: string;
   /** The folder that gets the catalog rows, events.ndjson and faults.ndjson. Left out: none are written. */
@@ -59,6 +60,7 @@ const KINDS: Record<keyof Config, Kind | Record<keyof IssueConfig, Kind>> = {
   incidents: 'string',
   alarms: 'string',
   units: 'string',
+  units_alarm: 'string',
   crucible: 'string',
   catalog: 'string',
   receipts: 'string',
@@ -82,6 +84,7 @@ const OPTIONAL = [
   'receipts',
   'issues',
   'units',
+  'units_alarm',
   'person_labels',
 ];
 
@@ -101,7 +104,9 @@ export function parseConfig(source: string): Config {
     throw new RunError('the configuration is not JSON'); // the parser's message quotes the file
   }
   checkKeys(value, KINDS, 'the configuration');
-  return value as unknown as Config;
+  const config = value as unknown as Config;
+  if (config.units_alarm && !config.units) throw new RunError('configuration key units_alarm requires units');
+  return config;
 }
 
 function checkKeys(value: unknown, kinds: Record<string, Kind | Record<string, Kind>>, name: string): void {
@@ -192,11 +197,24 @@ export async function run(config: Config, now: number): Promise<Json> {
     .map((name) => (name.trim() ? name : 'unnamed'))
     .sort();
   const crucible = config.crucible ? readCrucible(config.crucible, now - quiet, now) : [];
+  const units = config.units ? readUnits(config.units, now - quiet, now) : undefined;
+  const name = config.units_alarm;
+  let alarmRecords = alarms?.records ?? [];
+  if (units?.readable && name && alarms?.names.includes(name)) {
+    alarmRecords = alarmRecords.map((record) =>
+      record.detail.alert_class === name
+        ? { ...record, detail: { ...record.detail, severity: 'info', state: null } }
+        : record,
+    );
+    // End an earlier episode even when the alarm has no change in the window.
+    const runtime = { cloudwatch_alarm: name };
+    alarmRecords.push({ at: now, detail: { runtime, alert_class: name, identity_key: name, state: 'cleared' } });
+  }
   const read = [
     ...tagged('alert log', records),
     ...tagged('checks', checks.alerts),
     ...tagged('incidents', incidents.alerts),
-    ...(alarms?.records ?? []),
+    ...alarmRecords,
     ...(withoutRow ? alarmOwnership(withoutRow, now) : []),
     ...crucible,
     // A clear has no event of its own: it only ends the episode it comes after.
@@ -204,7 +222,6 @@ export async function run(config: Config, now: number): Promise<Json> {
     ...(incidents.clears ?? []),
   ].sort((a, b) => a.at - b.at);
   const rules = sortingRules(config, now);
-  const units = config.units ? readUnits(config.units, now - quiet, now) : undefined;
   let sorted = sortAlerts(read, registry, rules);
   if (units?.alerts.length) {
     // Only faults still open after all clears can stand in for a unit failure.
