@@ -249,7 +249,7 @@ test('an incident kept from every channel, or any alert made silent, is reported
   assert.deepEqual(unreached(registry), ['quiet/hidden', 'quiet/intake']);
 });
 
-test('a run writes the catalog of every source it read and says how much is undelivered, and a failed write fails it', async () => {
+test('the catalog misses quiet alarms with zero or several owners, leaves them open after repair or hides a failed write', async () => {
   const dir = folder();
   const log = join(dir, 'log', 'dt=2026-01-01');
   mkdirSync(log, { recursive: true });
@@ -266,7 +266,17 @@ test('a run writes the catalog of every source it read and says how much is unde
   );
   mkdirSync(join(dir, 'registry'));
   writeFileSync(join(dir, 'registry', 'job.yaml'), JSON.stringify(row('job', { owning_repo: 'other' })));
-  const alarms = alarmFile({ MetricAlarms: [{ AlarmName: 'quiet', StateValue: 'OK' }], AlarmHistoryItems: [] });
+  const claim = (id: string, name: string) =>
+    writeFileSync(join(dir, 'registry', `${id}.yaml`), JSON.stringify(row(id, { alerts: [{ name }] })));
+  claim('alert-sorter', 'both');
+  claim('other', 'both');
+  const quiet = { AlarmName: 'quiet', StateValue: 'OK', ActionsEnabled: false };
+  const inventory = {
+    MetricAlarms: [quiet, { AlarmName: 'job', StateValue: 'OK' }],
+    CompositeAlarms: [{ AlarmName: 'both', StateValue: 'OK' }],
+    AlarmHistoryItems: [],
+  };
+  const alarms = alarmFile({ ...inventory, MetricAlarms: [...inventory.MetricAlarms, {}, null] });
   const settings = {
     log: join(dir, 'log'),
     registry: join(dir, 'registry'),
@@ -278,8 +288,16 @@ test('a run writes the catalog of every source it read and says how much is unde
     alarms,
     catalog: join(dir, 'catalog'),
   };
-  const summary = await run(parseConfig(JSON.stringify(settings)), NOW);
-  assert.deepEqual([summary.events, summary.faults, summary.undelivered, summary.alarm_records], [2, 1, 1, 0]);
+  const config = parseConfig(JSON.stringify(settings));
+  const summary = await run(config, NOW);
+  assert.deepEqual([summary.events, summary.faults, summary.undelivered, summary.alarm_records], [3, 2, 2, 0]);
+  assert.equal(summary.alarms_without_row, 4);
+  assert.deepEqual(JSON.parse(readFileSync(settings.report, 'utf8')).alarms_without_row, [
+    'both',
+    'quiet',
+    'unnamed',
+    'unnamed',
+  ]);
   const rows = (name: string) =>
     readFileSync(join(settings.catalog, name), 'utf8')
       .trim()
@@ -290,14 +308,29 @@ test('a run writes the catalog of every source it read and says how much is unde
     [
       ['p', null],
       ['f', 'job_failed'],
+      [`alarm_without_row:alarm_without_row@${iso(NOW)}`, 'alarm_without_row'],
     ],
   );
   assert.deepEqual(
     rows('faults.ndjson').map((f) => [f.component, f.treatment, f.state]),
-    [['job', 'unrouted', 'open']],
+    [
+      ['job', 'unrouted', 'open'],
+      ['alert-sorter', 'unrouted', 'open'],
+    ],
   );
+  const warning = rows('events.ndjson')[2];
+  assert.deepEqual([warning.severity, warning.text], ['warning', 'both\nquiet\nunnamed\nunnamed']);
   assert.deepEqual(rows('run.json'), [
     { run_id: `alert-sorter:${iso(NOW)}`, run_at: iso(NOW), window_start: iso(NOW - 6 * HOUR), clears: [] },
+  ]);
+
+  // The last missing row is in place and only one row still claims the composite alarm.
+  claim('other', 'quiet');
+  writeFileSync(alarms, JSON.stringify(inventory));
+  assert.equal((await run(config, NOW + HOUR)).alarms_without_row, 0);
+  assert.equal(rows('events.ndjson').length, 2);
+  assert.deepEqual(rows('run.json')[0].clears, [
+    { component: 'alert-sorter', condition: 'alarm_without_row', cleared_at: iso(NOW + HOUR) },
   ]);
   writeFileSync(join(dir, 'blocked'), '');
   await assert.rejects(run(parseConfig(JSON.stringify({ ...settings, catalog: join(dir, 'blocked') })), NOW));

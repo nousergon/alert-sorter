@@ -1,3 +1,4 @@
+import { ALARM_WITHOUT_ROW } from './alarms.ts';
 import { CHECK_CONDITIONS, isSettled, raisedByCheck } from './checks.ts';
 import { isObject, type Json, RunError, text } from './log.ts';
 import { type Firing, SEVERITIES } from './sort.ts';
@@ -330,7 +331,14 @@ function renderBody(
 ): string {
   const list = (items: readonly string[]) => items.map((item) => `- \`${item}\``).join('\n');
   const alert = group
-    .map((f) => `${new Date(f.lastAt).toISOString()} ${f.severity} ${f.instance}\n${f.message}`)
+    .map((f) => {
+      // Alarm names belong in the private report and catalog.
+      const message =
+        f.condition === ALARM_WITHOUT_ROW && f.instance === ALARM_WITHOUT_ROW
+          ? 'See alarms_without_row in the sorter report.'
+          : f.message;
+      return `${new Date(f.lastAt).toISOString()} ${f.severity} ${f.instance}\n${message}`;
+    })
     .join('\n')
     .slice(0, QUOTE);
   return `Repo: ${repo}
