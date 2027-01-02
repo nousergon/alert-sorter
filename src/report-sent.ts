@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
 import { faultKey } from './catalog.ts';
+import { parseObject, readUtf8, runReport } from './command.ts';
 import { isObject } from './log.ts';
 
 const ascending = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -7,12 +7,10 @@ const ascending = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 function report(path: string, run_id: string) {
   const groups = new Map<string, { component: string; condition: string; count: number }>();
   let telegram = 0;
-  const input = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
+  const input = readUtf8(path, false);
   for (const line of input.split('\n')) {
     if (!line.trim()) continue;
-    const row: unknown = JSON.parse(line);
-    if (!isObject(row)) throw new Error();
-    const { sent_to, component, condition } = row;
+    const { sent_to, component, condition } = parseObject(line);
     if (!isObject(sent_to) || sent_to.telegram !== true) continue;
     if (typeof component !== 'string' || typeof condition !== 'string') throw new Error();
     telegram++;
@@ -27,17 +25,6 @@ function report(path: string, run_id: string) {
   return { run_id, step: 'sent', telegram, by_alert };
 }
 
-function fail() {
-  process.stderr.write('Could not report Telegram deliveries\n');
-  process.exitCode = 1;
-}
-
-process.stdout.on('error', fail);
-try {
-  const path = process.argv[2];
-  const runId = process.env.GITHUB_RUN_ID;
-  if (process.argv.length !== 3 || !path || !runId?.trim()) throw new Error();
-  console.log(JSON.stringify(report(path, runId)));
-} catch {
-  fail();
-}
+runReport('Could not report Telegram deliveries', (path, runId) => {
+  process.stdout.write(`${JSON.stringify(report(path, runId))}\n`);
+});
