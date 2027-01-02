@@ -137,6 +137,7 @@ export function createHandler(deliver?: ReturnType<typeof createDelivery>) {
     }
     const result = { ...decision, ...(delivery_result && { delivery_result }) };
     console.log(JSON.stringify({ ...result, rules_from: rules?.rules_from }));
+    if (delivery_result !== undefined && delivery_result !== 'accepted') throw new RunError(delivery_result);
     const url = process.env.ALERT_SORTER_HEALTH_PING_URL;
     const { detail } = record;
     if (

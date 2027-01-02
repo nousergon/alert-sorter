@@ -246,8 +246,10 @@ test('an alarm is read as HTML', async (t) => {
 test('an unsupported mode causes a plain text rejection to be retried', async (t) => {
   const { handle, post, requests } = await telegramSetup(t);
   post.mock.mockImplementationOnce(async () => new Response(null, { status: 400 }));
-  const result = await handle({ ...alert, detail: { ...handedOver, parse_mode: 'MarkdownV2' } });
-  assert.equal(result.delivery_result, 'rejected');
+  await assert.rejects(handle({ ...alert, detail: { ...handedOver, parse_mode: 'MarkdownV2' } }), {
+    constructor: RunError,
+    message: 'rejected',
+  });
   assert.equal(requests().length, 1);
   assert.equal('parse_mode' in requests()[0], false);
 });
@@ -257,8 +259,10 @@ test('a timeout sends a formatted alert twice', async (t) => {
   post.mock.mockImplementationOnce(async () => {
     throw new DOMException('timeout', 'TimeoutError');
   });
-  const result = await handle({ ...alert, detail: { ...handedOver, parse_mode: 'HTML' } });
-  assert.equal(result.delivery_result, 'unknown');
+  await assert.rejects(handle({ ...alert, detail: { ...handedOver, parse_mode: 'HTML' } }), {
+    constructor: RunError,
+    message: 'unknown',
+  });
   assert.equal(post.mock.callCount(), 1);
 });
 
@@ -270,9 +274,11 @@ test('an alert that was handed over reaches nobody', async (t) => {
   });
   route('page', handedOver.alert_class);
   const event = { ...alert, detail: { ...handedOver, body: '<private> & body' } };
-  const [first, overlap] = await Promise.all([handle(event), handle(event)]);
+  const [first] = await Promise.all([
+    handle(event),
+    assert.rejects(handle(event), { constructor: RunError, message: 'unknown' }),
+  ]);
   assert.equal(first.delivery_result, 'accepted');
-  assert.equal(overlap.delivery_result, 'unknown');
   assert.deepEqual(await handle(event), first);
   await handle({ ...alert, id: 'cleared', detail: { ...handedOver, state: 'cleared', body: 'recovered' } });
   route('silent');
@@ -335,8 +341,10 @@ test('only a page opening buzzes and a replay reuses its receipt across runs', a
   await handle(alarm);
   assert.equal(receipts.size, 0);
   route('page');
-  const [opened, overlapping] = await Promise.all([handle(alarm), handle({ ...alarm, id: 'overlap' })]);
-  assert.equal(overlapping.delivery_result, 'unknown');
+  const [opened] = await Promise.all([
+    handle(alarm),
+    assert.rejects(handle({ ...alarm, id: 'overlap' }), { constructor: RunError, message: 'unknown' }),
+  ]);
   const replay = await handle({ ...alarm, id: 'retry' });
   assert.equal(opened.delivery_result, 'accepted');
   assert.deepEqual(replay, { ...opened, run_id: 'retry' });
@@ -353,7 +361,7 @@ test('only a page opening buzzes and a replay reuses its receipt across runs', a
   assert.doesNotMatch(lines.join(''), /private|Check the queue/);
 });
 
-test('rejection and lost answers stay visible without leaking or retrying', async (t) => {
+test('a rejected message or lost answer lets the handler succeed or send again on retry', async (t) => {
   let calls = 0;
   const { route, receipts, lines, handle } = deliverySetup(t, async () => {
     if (++calls === 1) return { ok: false, description: 'private rejection' };
@@ -366,10 +374,11 @@ test('rejection and lost answers stay visible without leaking or retrying', asyn
   ] as const) {
     const event = { ...alarm, detail: { ...alarm.detail, state: { value: 'ALARM', timestamp } } };
     for (const id of ['first', 'retry']) {
-      const decision = await handle({ ...event, id });
-      assert.equal(decision.delivery_result, result);
-      assert.equal(lines.shift(), JSON.stringify(decision));
-      assert.doesNotMatch(JSON.stringify(decision), /private/);
+      await assert.rejects(handle({ ...event, id }), { constructor: RunError, message: result });
+      const line = lines.shift() ?? '';
+      assert.equal(JSON.parse(line).delivery_result, result);
+      assert.equal(JSON.parse(line).run_id, id);
+      assert.doesNotMatch(line, /private/);
     }
   }
   assert.deepEqual([...receipts.values()], ['rejected', 'unknown']);
@@ -387,9 +396,9 @@ test('a lost settlement logs unknown and leaves the claim blocking retries', asy
     throw new Error('private store failure');
   });
   await assert.rejects(handle(alarm), { message: 'could not record alarm delivery' });
-  const retry = await handle(alarm);
-  assert.equal(retry.delivery_result, 'unknown');
-  assert.deepEqual(lines, [JSON.stringify(retry), JSON.stringify(retry)]);
+  await assert.rejects(handle(alarm), { constructor: RunError, message: 'unknown' });
+  assert.equal(JSON.parse(lines[0] ?? '').delivery_result, 'unknown');
+  assert.deepEqual(lines, [lines[0], lines[0]]);
   assert.equal(calls, 1);
 });
 

@@ -226,8 +226,10 @@ test('a token or Telegram answer leaks when delivery fails', async (t) => {
   });
   for (const [i, expected] of ['rejected', 'unknown', 'unknown'].entries()) {
     const state = { value: 'ALARM', timestamp: new Date(i * 1000 + Date.parse(alarm.time)).toISOString() };
-    const result = await handle({ ...alarm, detail: { ...alarm.detail, state } });
-    assert.equal(result.delivery_result, expected);
+    await assert.rejects(handle({ ...alarm, detail: { ...alarm.detail, state } }), {
+      constructor: RunError,
+      message: 'decision: RunError',
+    });
     assert.equal(JSON.parse(lines[i] ?? '').delivery_result, expected);
     assert.equal(JSON.parse(writes.at(-1) ?? '').result, expected);
   }
