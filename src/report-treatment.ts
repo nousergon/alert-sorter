@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { isObject } from './log.ts';
+import { readObject, runReport } from './command.ts';
 
 function strings(value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((item) => typeof item === 'string' && item.trim())) throw new Error();
@@ -12,20 +11,12 @@ function diagnose(message: string, entries: string[]) {
   process.exitCode = 1;
 }
 
-try {
-  const [, , path] = process.argv;
-  const run_id = process.env.GITHUB_RUN_ID;
-  if (!path || process.argv.length !== 3 || !run_id?.trim()) throw new Error();
-  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const report: unknown = JSON.parse(utf8.decode(readFileSync(path)));
-  if (!isObject(report)) throw new Error();
+runReport('::error::expected GITHUB_RUN_ID and one valid treatment report', (path, run_id) => {
+  const report = readObject(path);
   const entries = strings(report.unreached);
   const ended_waits = strings(report.ended_waits);
 
-  console.log(JSON.stringify({ run_id, step: 'unreached', entries, ended_waits }));
+  process.stdout.write(`${JSON.stringify({ run_id, step: 'unreached', entries, ended_waits })}\n`);
   diagnose('alerts for a person that reach nobody', entries);
   diagnose('known waits that ended while the alert still fires', ended_waits);
-} catch {
-  console.error('::error::expected GITHUB_RUN_ID and one valid treatment report');
-  process.exitCode = 1;
-}
+});

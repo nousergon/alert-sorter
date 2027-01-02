@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readObject, runReport } from './command.ts';
 import { isObject } from './log.ts';
 import type { Outcome } from './sort.ts';
 
@@ -20,8 +20,9 @@ function compare(a: string, b: string) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function gaps(report: unknown) {
-  if (!isObject(report) || !Array.isArray(report.items)) throw new Error();
+function gaps(path: string) {
+  const report = readObject(required(path));
+  if (!Array.isArray(report.items)) throw new Error();
   const groups = new Map<string, { outcome: string; reason: string; count: number; components: Set<string> }>();
   for (const item of report.items) {
     if (!isObject(item) || !Array.isArray(item.alerts)) throw new Error();
@@ -47,19 +48,6 @@ function gaps(report: unknown) {
     .map((group) => ({ ...group, components: [...group.components].sort() }));
 }
 
-function fail() {
-  process.stderr.write('Could not summarize routing gaps\n');
-  process.exitCode = 1;
-}
-
-process.stdout.on('error', fail);
-try {
-  if (process.argv.length !== 3) throw new Error();
-  const path = required(process.argv[2]);
-  const run_id = required(process.env.GITHUB_RUN_ID);
-  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const report = JSON.parse(utf8.decode(readFileSync(path)));
-  process.stdout.write(`${JSON.stringify({ run_id, step: 'gaps', gaps: gaps(report) })}\n`);
-} catch {
-  fail();
-}
+runReport('Could not summarize routing gaps', (path, run_id) => {
+  process.stdout.write(`${JSON.stringify({ run_id, step: 'gaps', gaps: gaps(path) })}\n`);
+});

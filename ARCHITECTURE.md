@@ -5,6 +5,7 @@ One row per module. A new module adds its row.
 | Module                      | The one thing it owns                                                                           |
 | --------------------------- | ----------------------------------------------------------------------------------------------- |
 | `src/main.ts`               | One run: read the settings, sort, file, write the report, log one line, exit 1 on failure       |
+| `src/command.ts`            | Strict UTF-8 and JSON object reads, report arguments and safe command failures                  |
 | `src/report-treatment.ts`   | Checking a completed report for alerts that reach nobody and known waits that ended             |
 | `src/log.ts`                | Reading alert records from the log folder                                                       |
 | `src/units.ts`              | Counting failed systemd invocations per service and finding output from the newest failed run   |
