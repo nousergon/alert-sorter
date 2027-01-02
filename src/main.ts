@@ -105,6 +105,9 @@ export function parseConfig(source: string): Config {
   }
   checkKeys(value, KINDS, 'the configuration');
   const config = value as unknown as Config;
+  for (const row of Object.values(config.rows ?? {}))
+    if (row.alerts?.some((alert) => Object.hasOwn(alert, 'send')))
+      throw new RunError('send belongs in the registry file because only that file is published');
   if (config.units_alarm && !config.units) throw new RunError('configuration key units_alarm requires units');
   return config;
 }
