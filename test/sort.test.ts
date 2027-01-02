@@ -929,6 +929,14 @@ test('an open incident goes to the incident process and never gets a drafted iss
   assert.deepEqual(await tracker().visit(1, alerts, {}, registry), []);
 });
 
+test('a send in the settings is refused because only the registry file is published', (t) => {
+  const { config } = serviceRun(t);
+  const settings = (alert: Json) => JSON.stringify({ ...config, rows: { job: { alerts: [{ name: 'late' }, alert] } } });
+  parseConfig(settings({ name: 'failed' }));
+  for (const send of ['page', '', null, false, {}, []])
+    assert.throws(() => parseConfig(settings({ name: 'failed', send })), /send.*registry file.*published/);
+});
+
 test('a run fails without proof that the log was written, on a refused issue or a misspelled setting, and never reports ok', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'alert-sorter-'));
   const now = Date.parse('2026-01-02T01:00:00Z');
