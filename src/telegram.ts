@@ -1,4 +1,5 @@
 import { hash } from 'node:crypto';
+import timers from 'node:timers/promises';
 import { createDelivery, type Receipt, type Send } from './alarm-delivery.ts';
 import { eventTime, isObject, RunError } from './log.ts';
 import { readParameter } from './parameter.ts';
@@ -73,26 +74,41 @@ export async function telegram() {
     throw new RunError('invalid delivery thread');
 
   const send: Send = async (text, silent, parse_mode) => {
-    const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(10_000),
-      redirect: 'error',
-      body: JSON.stringify({
-        chat_id,
-        message_thread_id,
-        text: Array.from(text).slice(0, 4096).join(''),
-        parse_mode,
-        disable_notification: silent,
-      }),
-    });
-    if (response.status === 400 && parse_mode) return send(text, silent);
-    if (response.status >= 400 && response.status < 500) return { ok: false };
-    if (response.status === 200) {
-      const answer: unknown = await response.json();
-      if (isObject(answer) && answer.ok === true) return { ok: true };
+    let waited = false;
+    while (true) {
+      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'error',
+        body: JSON.stringify({
+          chat_id,
+          message_thread_id,
+          text: Array.from(text).slice(0, 4096).join(''),
+          parse_mode,
+          disable_notification: silent,
+        }),
+      });
+      if (response.status === 400 && parse_mode) {
+        parse_mode = undefined;
+        continue;
+      }
+      if (response.status === 429 && !waited) {
+        const answer: unknown = await response.json().catch(() => null);
+        const seconds = isObject(answer) && isObject(answer.parameters) && answer.parameters.retry_after;
+        if (typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 1 && seconds <= 20) {
+          waited = true;
+          await timers.setTimeout(seconds * 1000);
+          continue;
+        }
+      }
+      if (response.status >= 400 && response.status < 500) return { ok: false };
+      if (response.status === 200) {
+        const answer: unknown = await response.json();
+        if (isObject(answer) && answer.ok === true) return { ok: true };
+      }
+      throw new RunError('unknown delivery result');
     }
-    throw new RunError('unknown delivery result');
   };
 
   return createDelivery(send, await receipts(bucket, prefix));

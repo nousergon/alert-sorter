@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 import { type TestContext, test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { type GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { RunError } from '../src/log.ts';
@@ -128,4 +129,63 @@ test('partial settings or an empty parameter enable delivery or expose its name'
   process.env.CHAT_ID_PARAM = 'private';
   values.private = '  ';
   await assert.rejects(telegram(), { constructor: RunError, message: 'empty parameter' });
+});
+
+test('a rate-limited alert is lost after one 429 or sent again after two', async (t) => {
+  setup(t);
+  t.mock.method(S3Client.prototype, 'send', async () => ({}));
+  const deliver = await telegram();
+  assert.ok(deliver);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { source, component, condition, delivery } = decision;
+  const alert = {
+    source,
+    component,
+    condition,
+    delivery,
+    body: 'alert',
+    severity: 'high',
+    parse_mode: 'HTML',
+  } as const;
+  const limited = () => Response.json({ parameters: { retry_after: 20 } }, { status: 429 });
+  const accepted = () => Response.json({ ok: true });
+  const plain = () => new Response(null, { status: 400 });
+  for (const [replies, result, modes] of [
+    [[limited(), accepted()], 'accepted', ['HTML', 'HTML']],
+    [[limited(), limited()], 'rejected', ['HTML', 'HTML']],
+    [[plain(), limited(), accepted()], 'accepted', ['HTML', undefined, undefined]],
+    [[limited(), plain(), limited()], 'rejected', ['HTML', 'HTML', undefined]],
+  ] as const) {
+    const responses = [...replies];
+    const post = t.mock.method(globalThis, 'fetch', async () => responses.shift());
+    const pending = deliver({ ...alert, source_id: modes.join() + result });
+    await setImmediate();
+    t.mock.timers.tick(19_999);
+    await setImmediate();
+    assert.equal(post.mock.callCount(), replies[0].status === 400 ? 2 : 1);
+    t.mock.timers.tick(1);
+    assert.equal(await pending, result);
+    const bodies = post.mock.calls.map((call) => JSON.parse(String(call.arguments[1]?.body)));
+    assert.deepEqual(
+      bodies.map((body) => body.parse_mode),
+      modes,
+    );
+    assert.ok(bodies.every((body) => body.text === 'alert'));
+    post.mock.restore();
+  }
+});
+
+test('an unreadable or out-of-range retry delay triggers another send', async (t) => {
+  setup(t);
+  t.mock.method(S3Client.prototype, 'send', async () => ({}));
+  const deliver = await telegram();
+  assert.ok(deliver);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const retry_after of [undefined, '1', 0, 1.5, 21, null]) {
+    const body = retry_after === null ? 'invalid' : JSON.stringify({ parameters: { retry_after } });
+    const post = t.mock.method(globalThis, 'fetch', async () => new Response(body, { status: 429 }));
+    assert.equal(await deliver({ ...decision, source_id: body }), 'rejected');
+    assert.equal(post.mock.callCount(), 1);
+    post.mock.restore();
+  }
 });
