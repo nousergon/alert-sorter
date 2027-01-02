@@ -395,6 +395,7 @@ ${list(first.check.split('\n').filter((line) => line.trim()))}
 
 ## Acceptance
 
+- The answer names the cause, and the line of the log or of the code that proves it. If neither proves a cause, change nothing and say which record would.
 - The cause is fixed, so the alert stops. Muting, delaying, filtering or relabelling the alert is no fix.
 - Each check above passes.
 
