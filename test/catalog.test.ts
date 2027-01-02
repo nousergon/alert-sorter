@@ -589,6 +589,35 @@ test('a retired component gives no open fault, and is written as a retired clear
   ]);
 });
 
+test('a retired check alias closes the fault stored under its former row without clearing a live check', () => {
+  const live = row('old-probe');
+  const retired = row('ended-probes', { alias_ids: ['old-probe'], lifecycle: 'retired' });
+  const overdue = (hour: number) =>
+    tagged('checks', [logged(FROM + hour * HOUR, { component_id: 'old-probe' }, 'check_overdue')]);
+  const before = sortAlerts(overdue(10), indexRegistry([live]), rules);
+  assert.deepEqual(
+    faultRows(before.observed, new Map()).map((f) => f.component),
+    ['old-probe'],
+  );
+
+  const check = overdue(11);
+  const { observed } = sortAlerts(check, indexRegistry([retired]), rules);
+  assert.deepEqual(faultRows(observed, new Map()), []);
+  const clear = { condition: null, cleared_at: iso(FROM + 11 * HOUR), reason: 'retired' };
+  assert.deepEqual(clearRows(observed), [
+    { component: 'component_id=old-probe', ...clear },
+    { component: 'ended-probes', ...clear },
+    { component: 'old-probe', ...clear },
+  ]);
+
+  const shared = sortAlerts(check, indexRegistry([retired, live]), rules);
+  assert.deepEqual(
+    faultRows(shared.observed, new Map()).map((f) => f.component),
+    ['old-probe'],
+  );
+  assert.deepEqual(clearRows(shared.observed), []);
+});
+
 test('an episode that opened while its row was in service is written as a retired clear of that row', () => {
   const at = (h: number) => NOW - 20 * HOUR + h * HOUR;
   const sender = { systemd_unit: 'old-run.service' };
