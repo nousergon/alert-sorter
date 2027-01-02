@@ -9,6 +9,7 @@ Never commit or write in an issue: credentials or where they are kept; account i
 ## Working here
 
 - Use a branch and a pull request. Run `npm run check` before pushing.
+- A review goes by [these 14 checks](https://github.com/nousergon/nousergon-lib/blob/main/src/nousergon_lib/review-rubric.md). Go through them before you open a pull request.
 - `ARCHITECTURE.md` says what each module owns. Prefer deleting code to adding it.
 - Use a dependency only when Node's own library can't do the job.
 - Keep a test only if it is the one that would catch a failure, and name it for that failure.
