@@ -90,6 +90,12 @@ export function sortAlerts(records: readonly AlertRecord[], registry: Registry, 
     // row that answers to the name closes its own.
     if (components.length && components.every((row) => row.retired)) {
       const ids = components.map((row) => row.id).filter((id) => !rowsOf(registry, id).some((row) => !row.retired));
+      // A check's exact alias may once have had its own row. A normalized match alone cannot establish that.
+      const prefix = 'component_id=';
+      if (record.seen?.source === 'checks' && runtime.startsWith(prefix) && registry.has(runtime)) {
+        const id = runtime.slice(prefix.length);
+        if (components.some((row) => row.id !== id)) ids.push(id);
+      }
       for (const stored of new Set([runtime, ...ids]))
         if (stored) observed.push({ ...seen, component: stored, retired: true });
       continue;
